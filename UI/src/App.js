@@ -587,9 +587,13 @@ export default function App() {
   };
 
   /**
-   * Add stock to an existing item via InventoryService, then re-sync directly from MySQL.
+   * Add stock to an existing item via InventoryService (Admin only), then re-sync directly from MySQL.
    */
   const handleRestock = async (product, qty = 1) => {
+    if (!isAdmin) {
+      showToast('Only Admin can restock items.', true);
+      return;
+    }
     const invRec = getInventoryRecord(product);
     const pid = invRec.productId || product.productId || String(product.id);
     try {
@@ -806,7 +810,7 @@ export default function App() {
                   isAdmin ? 'badge-electronics' : 'badge-cosmetics'
                 }`}
               >
-                {isAdmin ? 'Admin' : 'Employee (Sell / Restock Only)'}
+                {isAdmin ? 'Admin' : 'Employee (Sell Only)'}
               </span>
               {lastSyncedAt && (
                 <span> · DB Synced: {lastSyncedAt.toLocaleTimeString()}</span>
@@ -1131,13 +1135,15 @@ export default function App() {
                               >
                                 - Sell (Cash)
                               </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-info"
-                                onClick={() => handleRestock(product, 1)}
-                              >
-                                + Restock
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-info"
+                                  onClick={() => handleRestock(product, 1)}
+                                >
+                                  + Restock
+                                </button>
+                              )}
                               <span
                                 className={`stock-count ${
                                   stock === 0
