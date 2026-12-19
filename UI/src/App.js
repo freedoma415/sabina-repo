@@ -20,34 +20,84 @@ const APP_STYLES = `
     color: #0f172a;
   }
   .login-page {
+    position: relative;
     min-height: 100vh;
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
-    background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+    padding: 24px 16px;
+    overflow: hidden;
+    background: #0f172a;
+  }
+  .login-bg-art {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .login-bg-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: radial-gradient(
+      circle at center,
+      rgba(15, 23, 42, 0.42) 0%,
+      rgba(15, 23, 42, 0.68) 100%
+    );
   }
   .login-card {
+    position: relative;
+    z-index: 2;
     width: 100%;
-    max-width: 400px;
-    background: #ffffff;
-    border-radius: 14px;
-    padding: 28px;
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-    border: 1px solid #e2e8f0;
+    max-width: 410px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 24px 60px rgba(2, 6, 23, 0.45);
+    padding: 32px 28px;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 12px;
   }
+  .login-brand-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #e0f2fe 0%, #fce7f3 100%);
+    color: #1e293b;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .login-footer-note {
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.76rem;
+    color: #64748b;
+  }
   .login-title {
-    margin: 0;
-    font-size: 1.5rem;
+    margin: 2px 0 0;
+    font-size: 1.55rem;
     color: #0f172a;
   }
   .login-subtitle {
     margin: 0 0 6px 0;
     font-size: 0.9rem;
-    color: #64748b;
+    color: #475569;
   }
   .field-label {
     font-size: 0.85rem;
@@ -1615,10 +1665,166 @@ export default function App() {
     return (
       <div className="login-page">
         <style>{APP_STYLES}</style>
+
+        {/* Full-Page Offline Electronics & Cosmetics Background Artwork */}
+        <svg
+          className="login-bg-art"
+          viewBox="0 0 1440 900"
+          preserveAspectRatio="xMidYMid slice"
+          role="img"
+          aria-label="Sabina Shop Electronics and Cosmetics full-page background"
+        >
+          <defs>
+            <linearGradient id="fullSplitBg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#082f49" />
+              <stop offset="48%" stopColor="#1e1b4b" />
+              <stop offset="100%" stopColor="#500724" />
+            </linearGradient>
+            <radialGradient id="cyanGlow" cx="22%" cy="48%" r="42%">
+              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id="pinkGlow" cx="78%" cy="50%" r="42%">
+              <stop offset="0%" stopColor="#f472b6" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#f472b6" stopOpacity="0" />
+            </radialGradient>
+            <linearGradient id="laptopScreen" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" />
+              <stop offset="100%" stopColor="#6366f1" />
+            </linearGradient>
+            <linearGradient id="perfumeBody" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#fbcfe8" />
+              <stop offset="100%" stopColor="#ec4899" />
+            </linearGradient>
+            <linearGradient id="serumBody" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#e9d5ff" />
+              <stop offset="100%" stopColor="#a855f7" />
+            </linearGradient>
+          </defs>
+
+          {/* Base Split Backdrop & Ambient Glows */}
+          <rect width="1440" height="900" fill="url(#fullSplitBg)" />
+          <rect width="1440" height="900" fill="url(#cyanGlow)" />
+          <rect width="1440" height="900" fill="url(#pinkGlow)" />
+
+          {/* Subtle Decorative Circles */}
+          <circle cx="240" cy="450" r="290" fill="none" stroke="#38bdf8" strokeOpacity="0.14" strokeWidth="2" />
+          <circle cx="1200" cy="450" r="290" fill="none" stroke="#f472b6" strokeOpacity="0.14" strokeWidth="2" />
+
+          {/* LEFT SIDE: ELECTRONICS SHOWCASE */}
+          <g transform="translate(55, 160)">
+            <text
+              x="20"
+              y="26"
+              fill="#7dd3fc"
+              fontSize="22"
+              fontWeight="700"
+              letterSpacing="4"
+              opacity="0.85"
+            >
+              ELECTRONICS
+            </text>
+
+            {/* Laptop */}
+            <rect x="20" y="130" width="310" height="205" rx="18" fill="#0f172a" stroke="#7dd3fc" strokeWidth="5" />
+            <rect x="38" y="148" width="274" height="169" rx="8" fill="url(#laptopScreen)" opacity="0.92" />
+            <circle cx="105" cy="215" r="26" fill="#ffffff" opacity="0.22" />
+            <rect x="85" y="255" width="180" height="14" rx="7" fill="#ffffff" opacity="0.55" />
+            <rect x="115" y="279" width="120" height="10" rx="5" fill="#ffffff" opacity="0.35" />
+            <path d="M-4 345 H354 L334 368 H16 Z" fill="#cbd5e1" />
+
+            {/* Wireless Headphones */}
+            <g transform="translate(215, 20)">
+              <path
+                d="M40 92 C40 16 184 16 184 92"
+                fill="none"
+                stroke="#bae6fd"
+                strokeWidth="14"
+                strokeLinecap="round"
+              />
+              <rect x="22" y="76" width="32" height="62" rx="14" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="3" />
+              <rect x="170" y="76" width="32" height="62" rx="14" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="3" />
+            </g>
+
+            {/* Smartphone */}
+            <g transform="translate(285, 290)">
+              <rect x="0" y="0" width="122" height="225" rx="22" fill="#0f172a" stroke="#93c5fd" strokeWidth="5" />
+              <rect x="12" y="22" width="98" height="172" rx="10" fill="#0284c7" opacity="0.9" />
+              <rect x="26" y="46" width="70" height="14" rx="7" fill="#e0f2fe" opacity="0.7" />
+              <rect x="26" y="72" width="48" height="12" rx="6" fill="#bae6fd" opacity="0.5" />
+              <circle cx="61" cy="208" r="6" fill="#e2e8f0" />
+            </g>
+
+            {/* Smartwatch */}
+            <g transform="translate(65, 420)">
+              <rect x="34" y="0" width="44" height="156" rx="14" fill="#334155" />
+              <rect x="12" y="34" width="88" height="88" rx="22" fill="#0f172a" stroke="#38bdf8" strokeWidth="4" />
+              <circle cx="56" cy="78" r="26" fill="none" stroke="#38bdf8" strokeWidth="4" opacity="0.85" />
+              <path d="M56 78 V62 M56 78 L68 84" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" />
+            </g>
+          </g>
+
+          {/* RIGHT SIDE: COSMETICS SHOWCASE */}
+          <g transform="translate(955, 150)">
+            <text
+              x="210"
+              y="36"
+              fill="#fbcfe8"
+              fontSize="22"
+              fontWeight="700"
+              letterSpacing="4"
+              opacity="0.88"
+            >
+              COSMETICS
+            </text>
+
+            {/* Luxury Perfume Bottle */}
+            <g transform="translate(20, 120)">
+              <rect x="64" y="0" width="82" height="36" rx="10" fill="#fde68a" />
+              <rect x="78" y="34" width="54" height="34" rx="4" fill="#f59e0b" />
+              <rect x="14" y="66" width="182" height="205" rx="34" fill="url(#perfumeBody)" stroke="#fce7f3" strokeWidth="5" />
+              <rect x="50" y="118" width="110" height="78" rx="12" fill="#ffffff" opacity="0.88" />
+              <line x1="72" y1="146" x2="138" y2="146" stroke="#be185d" strokeWidth="4" strokeLinecap="round" />
+              <line x1="84" y1="166" x2="126" y2="166" stroke="#f472b6" strokeWidth="3.5" strokeLinecap="round" />
+            </g>
+
+            {/* Matte Lipstick */}
+            <g transform="translate(240, 210)">
+              <path d="M24 92 L24 26 C24 8 76 0 76 34 L76 92 Z" fill="#e11d48" />
+              <rect x="16" y="92" width="68" height="48" rx="4" fill="#f59e0b" />
+              <rect x="8" y="138" width="84" height="145" rx="10" fill="#0f172a" stroke="#f9a8d4" strokeWidth="4" />
+            </g>
+
+            {/* Skincare Serum Bottle */}
+            <g transform="translate(135, 395)">
+              <rect x="46" y="0" width="28" height="44" rx="12" fill="#1e293b" />
+              <rect x="34" y="38" width="52" height="32" rx="6" fill="#f8fafc" />
+              <rect x="8" y="68" width="104" height="155" rx="24" fill="url(#serumBody)" stroke="#f3e8ff" strokeWidth="4" />
+              <rect x="26" y="112" width="68" height="60" rx="8" fill="#ffffff" opacity="0.82" />
+            </g>
+
+            {/* Compact Powder / Blush */}
+            <g transform="translate(295, 470)">
+              <circle cx="62" cy="62" r="58" fill="#1e293b" stroke="#f9a8d4" strokeWidth="4" />
+              <circle cx="62" cy="62" r="42" fill="#fb7185" opacity="0.9" />
+            </g>
+
+            {/* Sparkles */}
+            <circle cx="245" cy="115" r="8" fill="#fde68a" opacity="0.85" />
+            <circle cx="385" cy="175" r="6" fill="#fbcfe8" opacity="0.8" />
+            <circle cx="30" cy="440" r="7" fill="#f9a8d4" opacity="0.75" />
+          </g>
+        </svg>
+
+        {/* Subtle Vignette Overlay for Card Readability */}
+        <div className="login-bg-overlay" />
+
+        {/* Centered Login Card Inside the Full-Page Artwork */}
         <form className="login-card" onSubmit={handleLogin}>
-          <h1 className="login-title">Sabina Shop Inventory</h1>
+          <span className="login-brand-pill">Electronics &amp; Cosmetics</span>
+          <h1 className="login-title">Sabina Shop</h1>
           <p className="login-subtitle">
-            Offline Electronics &amp; Cosmetics — Cash Counter
+            Sign in to open your offline cash counter &amp; inventory
           </p>
 
           <div className="filter-group">
@@ -1683,6 +1889,11 @@ export default function App() {
           >
             {isLoggingIn ? 'Signing In...' : 'Sign In'}
           </button>
+
+          <div className="login-footer-note">
+            <span>100% Offline Ready</span>
+            <span>Local MySQL Sync</span>
+          </div>
         </form>
       </div>
     );
