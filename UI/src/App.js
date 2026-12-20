@@ -89,6 +89,20 @@ const APP_STYLES = `
     font-size: 0.76rem;
     color: #64748b;
   }
+  .login-copyright {
+    text-align: center;
+    font-size: 0.74rem;
+    color: #64748b;
+    margin-top: 2px;
+  }
+  .shop-footer {
+    margin-top: 28px;
+    padding-top: 14px;
+    border-top: 1px solid #cbd5e1;
+    text-align: center;
+    font-size: 0.8rem;
+    color: #64748b;
+  }
   .login-title {
     margin: 2px 0 0;
     font-size: 1.55rem;
@@ -557,15 +571,21 @@ export default function App() {
         const safeProducts = Array.isArray(prodData) ? prodData : [];
         const safeInventory = Array.isArray(invData) ? invData : [];
         const safeOrders = Array.isArray(ordData) ? ordData : [];
+        const totalInventorySold = safeInventory.reduce(
+          (sum, inv) => sum + Number(inv.soldCount || 0),
+          0
+        );
 
-        // If MySQL was reset to zero across all 3 services, clear stale local cache
+        if (safeProducts.length === 0) {
+          setLastAddedItem(null);
+        }
+
+        // If MySQL was reset to zero (even if GET /api/orders is unavailable), clear all local cache
         if (
           prodRes.ok &&
           invRes.ok &&
-          ordRes.ok &&
           safeProducts.length === 0 &&
-          safeInventory.length === 0 &&
-          safeOrders.length === 0
+          safeInventory.length === 0
         ) {
           localStorage.removeItem(CATEGORY_STORAGE_KEY);
           localStorage.removeItem(ORDER_TIMESTAMPS_KEY);
@@ -575,6 +595,16 @@ export default function App() {
           setOrderTimestamps({});
           setLocalSalesLog([]);
           setItemMeta({});
+          setLastAddedItem(null);
+        } else if (
+          (ordRes.ok && safeOrders.length === 0) ||
+          (invRes.ok && totalInventorySold === 0)
+        ) {
+          // If MySQL orders or inventory sold counts were truncated/reset, clear stale sales cache
+          localStorage.removeItem(ORDER_TIMESTAMPS_KEY);
+          localStorage.removeItem(LOCAL_SALES_LOG_KEY);
+          setOrderTimestamps({});
+          setLocalSalesLog([]);
         } else if (tagNewOrderIds) {
           const existingMap = loadOrderTimestamps();
           const nowIso = new Date().toISOString();
@@ -665,10 +695,20 @@ export default function App() {
     setAdminEditMode(false);
     setEditingId(null);
     setConfirmDeleteId(null);
+    setLastAddedItem(null);
     setCart([]);
     setCashReceived('');
     setLastCompletedSale(null);
     setShowReceiptModal(false);
+  };
+
+  const handleClearLocalSalesLog = () => {
+    localStorage.removeItem(LOCAL_SALES_LOG_KEY);
+    localStorage.removeItem(ORDER_TIMESTAMPS_KEY);
+    setLocalSalesLog([]);
+    setOrderTimestamps({});
+    setLastCompletedSale(null);
+    showToast('Cleared browser local sales log.');
   };
 
   // =========================================================================
@@ -973,18 +1013,64 @@ export default function App() {
     if (!isAdmin) return;
     const pid = product.productId || String(product.id);
     const targetId = product.id ?? pid;
+    const invStats = getInventoryRecord(product);
+    const invPid =
+      invStats.record?.productId ||
+      product.productId ||
+      toConsistentProductId(product.name);
+
     try {
+      // 1. Delete from ProductService (product_db.products)
       const res = await fetch(`${GATEWAY_URL}/api/products/${targetId}`, {
         method: 'DELETE',
         headers: authHeaders(),
       });
       if (!res.ok) {
-        throw new Error(`Delete failed (${res.status})`);
+        throw new Error(`Product delete failed (${res.status})`);
       }
+
+      // 2. Delete matching stock row from InventoryService (inventory_db.inventory_item)
+      let inventoryDeleted = false;
+      let invStatus = null;
+      try {
+        const invRes = await fetch(
+          `${GATEWAY_URL}/api/inventory/${encodeURIComponent(invPid)}`,
+          {
+            method: 'DELETE',
+            headers: authHeaders(),
+          }
+        );
+        invStatus = invRes.status;
+        inventoryDeleted = invRes.ok || invRes.status === 404;
+      } catch {
+        inventoryDeleted = false;
+      }
+
+      // 3. Remove local category & cost/expiry metadata for this item
+      removeCategoryLocally(pid);
+      removeItemMetaLocally(pid);
+      setSavedCategories(loadSavedCategories());
+      setItemMeta(loadItemMeta());
+
+      // Clear Last Added card if it was showing this deleted item
+      setLastAddedItem((prev) =>
+        prev &&
+        (String(prev.productId) === String(pid) ||
+          normalizeName(prev.name) === normalizeName(product.name))
+          ? null
+          : prev
+      );
+
       setConfirmDeleteId(null);
       setCart((prev) => prev.filter((item) => item.pid !== pid));
       await loadShopData(false);
-      showToast(`Removed "${product.name}"`);
+
+      showToast(
+        inventoryDeleted
+          ? `Removed "${product.name}" from Products & Inventory DB`
+          : `Removed from Products, but InventoryService returned ${invStatus || 'error'} — rebuild inventory-service in Docker`,
+        !inventoryDeleted
+      );
     } catch (err) {
       showToast(`Could not remove item: ${err.message}`, true);
     }
@@ -1281,7 +1367,7 @@ export default function App() {
       ? orders
       : localSalesLog;
 
-  // Today's Cash Drawer & Net Profit (minute-accurate)
+  // Today's Sales Log feed (minute-accurate)
   let todayCashTotal = 0;
   let todayUnitsSold = 0;
   let todayProfitTotal = 0;
@@ -1491,8 +1577,19 @@ export default function App() {
     showToast(`Exported ${matchingOrders.length} sale(s) to ${filename}`);
   };
 
-  const lastAddedStock = lastAddedItem
-    ? getInventoryRecord(lastAddedItem).stock
+  // Only show the Last Added card if that product still exists in product_db
+  const visibleLastAddedItem =
+    lastAddedItem &&
+    products.some(
+      (p) =>
+        String(p.productId || p.id) === String(lastAddedItem.productId) ||
+        normalizeName(p.name) === normalizeName(lastAddedItem.name)
+    )
+      ? lastAddedItem
+      : null;
+
+  const lastAddedStock = visibleLastAddedItem
+    ? getInventoryRecord(visibleLastAddedItem).stock
     : null;
 
   // Derived Multi-Item Cart & Change Calculator totals
@@ -1894,6 +1991,9 @@ export default function App() {
             <span>100% Offline Ready</span>
             <span>Local MySQL Sync</span>
           </div>
+          <div className="login-copyright">
+            &copy; 2026 Fridom Araya. All rights reserved.
+          </div>
         </form>
       </div>
     );
@@ -2028,37 +2128,6 @@ export default function App() {
                 {label}
               </button>
             ))}
-
-            <span
-              style={{
-                padding: '5px 12px',
-                borderRadius: '999px',
-                backgroundColor: '#ecfdf5',
-                color: '#047857',
-                border: '1px solid #a7f3d0',
-                fontSize: '0.84rem',
-                fontWeight: 600,
-              }}
-            >
-              Today&apos;s Cash Drawer: ${todayCashTotal.toFixed(2)} (
-              {todayUnitsSold} sold)
-            </span>
-
-            {isAdmin && (
-              <span
-                style={{
-                  padding: '5px 12px',
-                  borderRadius: '999px',
-                  backgroundColor: '#eff6ff',
-                  color: '#1d4ed8',
-                  border: '1px solid #bfdbfe',
-                  fontSize: '0.84rem',
-                  fontWeight: 600,
-                }}
-              >
-                Today&apos;s Net Profit: ${todayProfitTotal.toFixed(2)}
-              </span>
-            )}
           </div>
 
           <div
@@ -2069,6 +2138,35 @@ export default function App() {
               flexWrap: 'wrap',
             }}
           >
+            <span
+              style={{
+                fontSize: '0.84rem',
+                fontWeight: 600,
+                color: '#047857',
+                backgroundColor: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                padding: '5px 10px',
+                borderRadius: '999px',
+              }}
+            >
+              Today&apos;s Cash Drawer: ${todayCashTotal.toFixed(2)} (
+              {todayUnitsSold} sold)
+            </span>
+            {isAdmin && (
+              <span
+                style={{
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  color: '#1d4ed8',
+                  backgroundColor: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  padding: '5px 10px',
+                  borderRadius: '999px',
+                }}
+              >
+                Today&apos;s Net Profit: ${todayProfitTotal.toFixed(2)}
+              </span>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-secondary"
@@ -2111,9 +2209,26 @@ export default function App() {
               <strong style={{ fontSize: '0.95rem' }}>
                 Today&apos;s Sales Log (Tracked by Minute)
               </strong>
-              <span className="shop-subtitle">
-                {todayUnitsSold} unit(s) · ${todayCashTotal.toFixed(2)} cash
-              </span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                }}
+              >
+                <span className="shop-subtitle">
+                  {todayUnitsSold} unit(s) · ${todayCashTotal.toFixed(2)} cash
+                </span>
+                {isAdmin && localSalesLog.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger-outline"
+                    onClick={handleClearLocalSalesLog}
+                  >
+                    Clear Local Log
+                  </button>
+                )}
+              </div>
             </div>
 
             {todaySalesFeed.length === 0 ? (
@@ -2209,13 +2324,13 @@ export default function App() {
               <span className="shop-subtitle">Admin-only (after cost)</span>
             </div>
           )}
-          {lastAddedItem && (
+          {visibleLastAddedItem && (
             <div className="summary-card">
               <span className="summary-label">
-                Last Added ({lastAddedItem.category})
+                Last Added ({visibleLastAddedItem.category})
               </span>
               <strong className="summary-value">{lastAddedStock}</strong>
-              <span className="shop-subtitle">{lastAddedItem.name}</span>
+              <span className="shop-subtitle">{visibleLastAddedItem.name}</span>
             </div>
           )}
         </section>
@@ -3046,6 +3161,10 @@ export default function App() {
             </tbody>
           </table>
         </div>
+
+        <footer className="shop-footer">
+          &copy; 2026 Fridom Araya &middot; Sabina Shop. All rights reserved.
+        </footer>
       </div>
 
       {/* On-Screen Receipt Preview Modal */}
@@ -3179,20 +3298,11 @@ function saveCategoryLocally(productId, category) {
   }
 }
 
-function loadOrderTimestamps() {
+function removeCategoryLocally(productId) {
   try {
-    const raw = localStorage.getItem(ORDER_TIMESTAMPS_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveOrderTimestampLocally(orderId, isoString) {
-  try {
-    const existing = loadOrderTimestamps();
-    existing[String(orderId)] = isoString;
-    localStorage.setItem(ORDER_TIMESTAMPS_KEY, JSON.stringify(existing));
+    const existing = loadSavedCategories();
+    delete existing[String(productId)];
+    localStorage.setItem(CATEGORY_STORAGE_KEY, JSON.stringify(existing));
   } catch {
     // Ignore storage errors
   }
@@ -3250,9 +3360,42 @@ function saveItemMetaLocally(productId, patch) {
   }
 }
 
-function generateReceiptNumber(date = new Date()) {
+function removeItemMetaLocally(productId) {
+  try {
+    const existing = loadItemMeta();
+    delete existing[String(productId)];
+    localStorage.setItem(ITEM_META_STORAGE_KEY, JSON.stringify(existing));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadOrderTimestamps() {
+  try {
+    const raw = localStorage.getItem(ORDER_TIMESTAMPS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOrderTimestampLocally(orderKey, isoString) {
+  try {
+    const existing = loadOrderTimestamps();
+    existing[String(orderKey)] = isoString;
+    localStorage.setItem(ORDER_TIMESTAMPS_KEY, JSON.stringify(existing));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function generateReceiptNumber(dateObj = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `SAB-${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(
-    date.getDate()
-  )}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  const y = dateObj.getFullYear();
+  const m = pad(dateObj.getMonth() + 1);
+  const d = pad(dateObj.getDate());
+  const hh = pad(dateObj.getHours());
+  const mm = pad(dateObj.getMinutes());
+  const ss = pad(dateObj.getSeconds());
+  return `SB-${y}${m}${d}-${hh}${mm}${ss}`;
 }
