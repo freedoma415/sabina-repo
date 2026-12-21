@@ -208,3 +208,5 @@ services:
 
 volumes:
   mysql_data:
+    name: sabina_mysql_data
+    external: true
