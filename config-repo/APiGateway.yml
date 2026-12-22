@@ -9,6 +9,20 @@ spring:
           args:
             name: Access-Control-Allow-Origin Access-Control-Allow-Credentials
             strategy: RETAIN_UNIQUE
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOrigins:
+              - "http://localhost:3001"
+              - "http://127.0.0.1:3001"
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - DELETE
+              - OPTIONS
+            allowedHeaders: "*"
+            allowCredentials: true
       routes:
         - id: Product
           uri: lb://PRODUCT
