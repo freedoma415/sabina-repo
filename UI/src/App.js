@@ -1,28 +1,12 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 // =============================================================================
-// SABINA SHOP — COMPLETE SINGLE-FILE FRONTEND (UI/src/App.js)
-// Features:
-//   - Offline Split Electronics & Cosmetics SVG Login Artwork
-//     (phones, washing machine, cables, perfume, lipstick, wig)
-//   - Bilingual UI: English (EN) & Tigrinya (ትግርኛ)
-//   - Role-Based Access: Admin & Employee (+ Change Login Modal)
-//   - Product/Inventory/Order sync via API Gateway (local MySQL backend)
-//   - USB/Bluetooth HID Barcode Scanner + Manual Entry + Offline Camera Scanner
-//     for BOTH Checkout (+1 to cart) and Register/Edit (duplicate check)
-//   - Cash Cart with % Off / $ Off Discounts, Cash Received, Change Due
-//   - Quick Restock (+N) & Damaged/Expired Write-Off Modal (no cash sale created)
-//   - Cosmetics Expiry Alerts & Batch Tracking
-//   - Low Stock (<= 3) Shopping List Modal
-//   - Printable Receipt Preview Modal & Void/Return History
-//   - Copyright © 2026 Freedom Araya
+// CONFIGURATION & STORAGE CONSTANTS
 // =============================================================================
+// Points to API Gateway on port 8082 by default (override via REACT_APP_API_URL).
+const API_BASE = (process.env.REACT_APP_API_URL || 'http://localhost:8082').replace(/\/+$/, '');
 
-// Guard process.env so this file runs safely in both CRA Docker builds and esbuild previews
-const API_BASE =
-  (typeof process !== 'undefined' && process.env && process.env.REACT_APP_API_URL) ||
-  `${window.location.protocol}//${window.location.hostname}:8082`;
-
+// Browser localStorage keys used for offline metadata, receipts, held carts, and UI prefs.
 const STORAGE_KEYS = {
   TOKEN: 'sabina_token',
   USER: 'sabina_user',
@@ -31,14 +15,31 @@ const STORAGE_KEYS = {
   META: 'sabina_item_meta_v1',
   SALES: 'sabina_sales_history_v1',
   WRITEOFFS: 'sabina_writeoffs_v1',
-  LOCAL_CREDS: 'sabina_local_creds_v1',
+  HELD_CARTS: 'sabina_held_carts_v1',
+  LOCAL_USER_HINTS: 'sabina_local_user_hints_v1',
 };
 
-// -----------------------------------------------------------------------------
-// Embedded CSS (keeps UI/src/App.js 100% self-contained with zero CSS imports)
-// -----------------------------------------------------------------------------
+// Supported camera barcode formats for browsers exposing window.BarcodeDetector.
+const BARCODE_FORMATS = [
+  'ean_13',
+  'ean_8',
+  'upc_a',
+  'upc_e',
+  'code_128',
+  'code_39',
+  'codabar',
+  'itf',
+  'qr_code',
+];
+
+// =============================================================================
+// INLINE APPLICATION STYLES (Single-File Consolidation)
+// =============================================================================
 const APP_STYLES = `
-  * { box-sizing: border-box; }
+  * {
+    box-sizing: border-box;
+  }
+
   body {
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -67,9 +68,12 @@ const APP_STYLES = `
     cursor: pointer;
     line-height: 1.1;
   }
-  .lang-toggle-btn.active { background: #0f172a; color: #ffffff; }
+  .lang-toggle-btn.active {
+    background: #0f172a;
+    color: #ffffff;
+  }
 
-  /* Login View */
+  /* Login Page */
   .login-page {
     position: relative;
     min-height: 100vh;
@@ -94,7 +98,11 @@ const APP_STYLES = `
     position: fixed;
     inset: 0;
     z-index: 1;
-    background: radial-gradient(circle at center, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.48) 100%);
+    background: radial-gradient(
+      circle at center,
+      rgba(15, 23, 42, 0.14) 0%,
+      rgba(15, 23, 42, 0.5) 100%
+    );
     pointer-events: none;
   }
   .login-card {
@@ -105,16 +113,20 @@ const APP_STYLES = `
     background: rgba(255, 255, 255, 0.96);
     backdrop-filter: blur(10px);
     border: 1px solid rgba(255, 255, 255, 0.65);
-    border-radius: 14px;
+    border-radius: 16px;
     padding: 28px 26px 22px;
     box-shadow: 0 24px 60px rgba(2, 6, 23, 0.5);
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
-  .login-top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .login-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
   .login-brand-pill {
-    align-self: flex-start;
     background: #eef2ff;
     color: #3730a3;
     font-size: 12px;
@@ -122,8 +134,16 @@ const APP_STYLES = `
     padding: 4px 10px;
     border-radius: 999px;
   }
-  .login-title { margin: 4px 0 0; font-size: 26px; color: #0f172a; }
-  .login-subtitle { margin: 0 0 6px; color: #475569; font-size: 14px; }
+  .login-title {
+    margin: 4px 0 0;
+    font-size: 26px;
+    color: #0f172a;
+  }
+  .login-subtitle {
+    margin: 0 0 6px;
+    color: #475569;
+    font-size: 14px;
+  }
   .login-footer-note {
     margin-top: 8px;
     padding-top: 10px;
@@ -133,48 +153,21 @@ const APP_STYLES = `
     font-size: 12px;
     color: #64748b;
   }
-  .login-copyright { text-align: center; font-size: 11px; color: #94a3b8; margin-top: 2px; }
-
-  /* Dashboard Layout */
-  .shop-page { min-height: 100vh; background: #f1f5f9; padding: 24px 16px 40px; }
-  .shop-container { max-width: 1320px; margin: 0 auto; }
-  .shop-header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 16px;
+  .login-copyright {
+    text-align: center;
+    font-size: 11px;
+    color: #94a3b8;
+    margin-top: 2px;
   }
-  .shop-title { margin: 0; font-size: 26px; color: #0f172a; }
-  .shop-subtitle { margin: 2px 0 0; color: #475569; font-size: 13px; }
-  .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-  /* Summary Cards */
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
+  /* Buttons & Inputs */
+  .field-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: #334155;
   }
-  .summary-card {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 14px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .summary-card--clickable { cursor: pointer; transition: border-color 0.15s ease; }
-  .summary-card--clickable:hover { border-color: #2563eb; }
-  .summary-label { font-size: 12px; color: #64748b; font-weight: 600; }
-  .summary-value { font-size: 24px; color: #0f172a; }
-  .summary-sub { font-size: 11px; color: #64748b; }
-
-  /* Form Inputs & Buttons */
-  .field-label { font-size: 13px; font-weight: 600; color: #334155; }
-  .input, .select {
+  .input,
+  .select {
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 9px 12px;
@@ -182,18 +175,24 @@ const APP_STYLES = `
     background: #ffffff;
     color: #0f172a;
   }
-  .input:focus, .select:focus { outline: 2px solid #93c5fd; border-color: #2563eb; }
-  .input-full { width: 100%; }
-  .input-name { flex: 1.4 1 180px; }
-  .input-small { width: 110px; }
-  .input-expiry { width: 145px; }
-  .input-barcode { width: 170px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-  .input-search { width: 260px; max-width: 100%; }
-  .input-inline { padding: 6px 8px; font-size: 13px; }
-  .input-edit-barcode { width: 145px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-  .input-edit-date { width: 140px; }
-  .input-edit-batch { width: 100px; }
-
+  .input:focus,
+  .select:focus {
+    outline: 2px solid #93c5fd;
+    border-color: #2563eb;
+  }
+  .input-full {
+    width: 100%;
+  }
+  .input-inline {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  .input-search {
+    width: 240px;
+    max-width: 100%;
+    padding: 7px 12px;
+    font-size: 13px;
+  }
   .btn {
     border: none;
     border-radius: 8px;
@@ -202,107 +201,63 @@ const APP_STYLES = `
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    transition: opacity 0.15s ease, transform 0.1s ease;
   }
-  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-  .btn-sm { padding: 6px 10px; font-size: 12px; }
-  .btn-full { width: 100%; margin-top: 6px; }
-  .btn-primary { background: #2563eb; color: #ffffff; }
-  .btn-secondary { background: #e2e8f0; color: #0f172a; }
-  .btn-success { background: #059669; color: #ffffff; }
-  .btn-warning { background: #d97706; color: #ffffff; }
-  .btn-danger { background: #dc2626; color: #ffffff; }
-  .btn-scanner-tool { background: #1e293b; color: #f8fafc; border: 1px solid #334155; }
-
-  /* Add Item Form */
-  .add-form {
-    display: flex;
-    gap: 8px;
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 12px;
-    margin-bottom: 14px;
-    align-items: center;
+  .btn:hover:not(:disabled) {
+    opacity: 0.92;
   }
-  .add-form-wrap { flex-wrap: wrap; }
-
-  /* Scanner Bar */
-  .scanner-bar {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    background: #0f172a;
-    color: #f8fafc;
-    border-radius: 12px;
-    padding: 10px 14px;
-    margin-bottom: 14px;
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
   }
-  .scanner-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-  .scanner-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 999px;
-    background: #22c55e;
-    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
-    flex-shrink: 0;
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
-  .scanner-last {
-    font-size: 12px;
-    font-weight: 600;
-    padding: 3px 9px;
-    border-radius: 999px;
-    background: rgba(148, 163, 184, 0.2);
-    color: #e2e8f0;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  .btn-primary {
+    background: #2563eb;
+    color: #ffffff;
   }
-  .scanner-last--error { background: rgba(239, 68, 68, 0.25); color: #fecaca; }
-  .scanner-last--ok { background: rgba(34, 197, 94, 0.22); color: #bbf7d0; }
-  .scanner-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .scanner-mode-group {
-    display: inline-flex;
+  .btn-secondary {
+    background: #e2e8f0;
+    color: #0f172a;
+  }
+  .btn-success {
+    background: #059669;
+    color: #ffffff;
+  }
+  .btn-warning {
+    background: #d97706;
+    color: #ffffff;
+  }
+  .btn-danger {
+    background: #dc2626;
+    color: #ffffff;
+  }
+  .btn-scanner-tool {
     background: #1e293b;
+    color: #f8fafc;
     border: 1px solid #334155;
-    border-radius: 999px;
-    padding: 2px;
-    gap: 2px;
   }
-  .scanner-mode-btn {
-    border: none;
-    background: transparent;
-    color: #cbd5e1;
+  .btn-sm {
+    padding: 6px 10px;
     font-size: 12px;
-    font-weight: 700;
-    padding: 5px 10px;
-    border-radius: 999px;
-    cursor: pointer;
   }
-  .scanner-mode-btn.active { background: #2563eb; color: #ffffff; }
-  .scanner-mode-btn.active-register { background: #0284c7; color: #ffffff; }
-  .scanner-form { display: flex; align-items: center; gap: 6px; }
-  .input-scanner {
-    width: 210px;
-    padding: 7px 10px;
+  .btn-full {
+    width: 100%;
+  }
+  .btn-quick-plus {
+    min-width: 30px;
+    padding: 6px 8px;
     font-size: 13px;
-    border: 1px solid #334155;
-    background: #1e293b;
-    color: #f8fafc;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-weight: 800;
   }
-  .input-scanner::placeholder { color: #94a3b8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
 
-  /* Toolbar & Filters */
-  .toolbar {
+  /* Filter Pills */
+  .filter-group {
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: 6px;
   }
-  .toolbar-right { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
   .btn-filter {
     border: 1px solid #cbd5e1;
     background: #ffffff;
@@ -313,134 +268,683 @@ const APP_STYLES = `
     font-weight: 600;
     cursor: pointer;
   }
-  .btn-filter.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
+  .btn-filter.active {
+    background: #0f172a;
+    color: #ffffff;
+    border-color: #0f172a;
+  }
 
   /* Banners & Toasts */
-  .toast {
-    margin-bottom: 12px;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
-    background: #ecfdf5;
-    color: #065f46;
-    border: 1px solid #a7f3d0;
-  }
   .error-banner {
-    margin-bottom: 12px;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
     background: #fef2f2;
     color: #b91c1c;
     border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 12px;
+  }
+  .toast {
+    background: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #a7f3d0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 12px;
+  }
+  .toast-with-action {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
   }
 
-  /* Cash Cart Box */
-  .cart-panel {
-    background: #eff6ff;
-    border: 1px solid #93c5fd;
-    border-radius: 12px;
-    padding: 14px 16px;
+  /* Main Dashboard Shell */
+  .shop-page {
+    min-height: 100vh;
+    background: #f1f5f9;
+    padding: 20px 16px 40px;
+  }
+  .shop-container {
+    max-width: 1280px;
+    margin: 0 auto;
+  }
+  .shop-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
     margin-bottom: 14px;
   }
-  .cart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-  .cart-items { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
-  .cart-row {
+  .shop-title {
+    margin: 0;
+    font-size: 26px;
+    color: #0f172a;
+  }
+  .shop-subtitle {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: #475569;
+  }
+  .header-actions {
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
     align-items: center;
     gap: 8px;
-    background: #ffffff;
-    border: 1px solid #dbeafe;
-    border-radius: 8px;
-    padding: 8px 12px;
-    font-size: 13px;
   }
-  .cart-checkout-bar {
+
+  /* Sticky Top Action Bar */
+  .top-action-bar {
+    position: sticky;
+    top: 8px;
+    z-index: 40;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding-top: 10px;
-    border-top: 1px solid #bfdbfe;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(241, 245, 249, 0.92);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(203, 213, 225, 0.75);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
   }
-  .cart-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; }
-  .inline-group { display: inline-flex; align-items: center; gap: 6px; }
+  .btn-top-action {
+    padding: 11px 18px;
+    font-size: 14px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  }
+  @keyframes sabinaCartPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.55); transform: scale(1); }
+    50% { box-shadow: 0 0 0 8px rgba(5, 150, 105, 0); transform: scale(1.03); }
+  }
+  .btn-cart-pulse {
+    animation: sabinaCartPulse 0.9s ease-in-out 4;
+  }
 
-  /* Table */
-  .table-wrapper {
+  /* Session Warning Pill & Banner */
+  .session-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid #f59e0b;
+    background: #fef3c7;
+    color: #92400e;
+    cursor: pointer;
+  }
+  .session-pill--expired {
+    border-color: #dc2626;
+    background: #fee2e2;
+    color: #b91c1c;
+  }
+  .session-banner {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+  }
+  .session-banner--expired {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fecaca;
+  }
+
+  /* Held Carts Strip */
+  .held-carts-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    font-size: 13px;
+  }
+  .held-cart-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    border: 1px solid #fcd34d;
+    border-radius: 999px;
+    padding: 4px 6px 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #78350f;
+  }
+
+  /* KPI Summary Cards */
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .summary-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 12px;
-    overflow-x: auto;
-    margin-bottom: 18px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    text-align: left;
   }
-  .inventory-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  .inventory-table th, .inventory-table td {
+  .summary-card-btn {
+    cursor: pointer;
+    border-color: #cbd5e1;
+    font-family: inherit;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+  }
+  .summary-card-btn:hover {
+    transform: translateY(-1px);
+    border-color: #2563eb;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.12);
+  }
+  .summary-card-btn:focus-visible {
+    outline: 3px solid #93c5fd;
+    outline-offset: 2px;
+  }
+  .summary-card-btn--profit {
+    background: linear-gradient(135deg, #ffffff 0%, #eef2ff 100%);
+    border-color: #c7d2fe;
+  }
+  .summary-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .summary-value {
+    font-size: 22px;
+    font-weight: 800;
+    color: #0f172a;
+  }
+  .summary-hidden-pill {
+    align-self: flex-start;
+    background: #e0e7ff;
+    color: #3730a3;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .summary-sub {
+    font-size: 12px;
+    color: #64748b;
+    font-weight: 400;
+  }
+  .stock-ok {
+    color: #047857;
+    font-weight: 700;
+  }
+  .stock-low {
+    color: #b45309;
+    font-weight: 700;
+  }
+  .stock-out {
+    color: #dc2626;
+    font-weight: 700;
+  }
+
+  /* Barcode Scanner Bar */
+  .scanner-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+  .scanner-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .scanner-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: #22c55e;
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+    flex-shrink: 0;
+  }
+  .scanner-last {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .scanner-last--ok {
+    background: rgba(34, 197, 94, 0.2);
+    color: #86efac;
+  }
+  .scanner-last--error {
+    background: rgba(239, 68, 68, 0.25);
+    color: #fca5a5;
+  }
+  .scanner-controls,
+  .scanner-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .input-scanner {
+    width: 210px;
+    max-width: 100%;
+    padding: 6px 10px;
+    font-size: 13px;
+    background: #1e293b;
+    color: #f8fafc;
+    border-color: #475569;
+  }
+  .input-scanner::placeholder {
+    color: #94a3b8;
+  }
+  .cart-scan-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+
+  /* Subpages & Section Cards */
+  .subpage-card,
+  .section-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    margin-bottom: 16px;
+  }
+  .subpage-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .subpage-title {
+    margin: 0 0 4px;
+    font-size: 20px;
+    color: #0f172a;
+  }
+  .subpage-subtitle {
+    margin: 0;
+    font-size: 13px;
+    color: #64748b;
+  }
+  .section-title {
+    margin: 0 0 12px;
+    font-size: 17px;
+    color: #0f172a;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+  }
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .form-field--full {
+    grid-column: 1 / -1;
+  }
+  .barcode-input-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .barcode-input-row .input {
+    flex: 1 1 200px;
+  }
+  .subpage-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid #e2e8f0;
+  }
+
+  /* Live Profit Preview & Edit Cards */
+  .profit-preview {
+    margin-top: 2px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    background: #ecfdf5;
+    color: #047857;
+    border: 1px solid #a7f3d0;
+  }
+  .profit-preview--loss {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fecaca;
+  }
+  .profit-preview--neutral {
+    background: #f8fafc;
+    color: #64748b;
+    border-color: #e2e8f0;
+    font-weight: 600;
+  }
+  .edit-extra-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }
+  .stock-actions-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .danger-zone-card {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Workspace Tabs */
+  .section-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+    border-bottom: 2px solid #e2e8f0;
+    padding-bottom: 8px;
+  }
+  .section-tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: #475569;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 8px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .section-tab-btn:hover {
+    background: #e2e8f0;
+    color: #0f172a;
+  }
+  .section-tab-btn.active {
+    background: #0f172a;
+    color: #ffffff;
+  }
+
+  /* Toolbar, Search & Sort */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .toolbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .search-box-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+  }
+  .search-box-wrap .input-search {
+    padding-right: 54px;
+  }
+  .search-clear-btn {
+    position: absolute;
+    right: 6px;
+    border: none;
+    background: #e2e8f0;
+    color: #334155;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 6px;
+    padding: 3px 7px;
+    cursor: pointer;
+  }
+  .search-clear-btn:hover {
+    background: #cbd5e1;
+    color: #0f172a;
+  }
+  .sort-select {
+    min-width: 160px;
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+
+  /* Tables & Badges */
+  .table-wrapper {
+    width: 100%;
+    overflow-x: auto;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+  .inventory-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .inventory-table th,
+  .inventory-table td {
     padding: 11px 12px;
-    border-bottom: 1px solid #f1f5f9;
+    border-bottom: 1px solid #e2e8f0;
     text-align: left;
     vertical-align: middle;
   }
   .inventory-table th {
     background: #f8fafc;
-    color: #475569;
     font-size: 12px;
+    font-weight: 700;
+    color: #475569;
     text-transform: uppercase;
     letter-spacing: 0.03em;
+    white-space: nowrap;
   }
-  .row-expired { background: #fef2f2; }
-  .item-name { font-weight: 700; color: #0f172a; }
-  .meta-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
-  .barcode-pill {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
+  .inventory-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+  .row-expired {
+    background: #fff5f5;
+  }
+  .item-name {
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .meta-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .cat-pill {
+    display: inline-block;
+    padding: 3px 10px;
     border-radius: 999px;
-    background: #e0f2fe;
-    color: #075985;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
   }
-  .batch-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; }
-  .expiry-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
-  .expiry-pill--expired { background: #fee2e2; color: #b91c1c; }
-  .expiry-pill--soon { background: #fef3c7; color: #b45309; }
-  .expiry-pill--ok { background: #dcfce7; color: #166534; }
-  .edit-stack { display: flex; flex-direction: column; gap: 6px; }
-  .edit-subrow { display: flex; flex-wrap: wrap; gap: 6px; }
-  .stock-ok { color: #047857; font-weight: 700; }
-  .stock-low { color: #b45309; font-weight: 700; }
-  .stock-out { color: #dc2626; font-weight: 700; }
-  .action-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-
-  .section-card {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 14px 16px;
-    margin-bottom: 16px;
+  .cat-pill--electronics {
+    background: #dbeafe;
+    color: #1d4ed8;
   }
-  .section-title { margin: 0 0 10px; font-size: 16px; color: #0f172a; }
+  .cat-pill--cosmetics {
+    background: #fce7f3;
+    color: #be185d;
+  }
+  .barcode-pill,
+  .expiry-pill,
+  .batch-pill,
   .void-badge {
     display: inline-block;
     padding: 2px 7px;
     border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .barcode-pill {
+    background: #f1f5f9;
+    color: #334155;
+  }
+  .batch-pill {
+    background: #ede9fe;
+    color: #6d28d9;
+  }
+  .expiry-pill--ok {
+    background: #dcfce7;
+    color: #166534;
+  }
+  .expiry-pill--soon {
+    background: #fef3c7;
+    color: #92400e;
+  }
+  .expiry-pill--expired {
+    background: #fee2e2;
+    color: #991b1b;
+  }
+  .void-badge {
     background: #fee2e2;
     color: #b91c1c;
-    font-size: 11px;
-    font-weight: 700;
     margin-left: 6px;
+  }
+  .action-group,
+  .inline-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Cart Page */
+  .cart-page-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .cart-summary-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .cart-summary-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 14px;
+  }
+  .cart-summary-total {
+    padding-top: 8px;
+    border-top: 2px solid #cbd5e1;
+    font-size: 18px;
+    font-weight: 800;
+  }
+  .quick-cash-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .cash-owes {
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 36px 20px;
+    text-align: center;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 12px;
+    color: #475569;
   }
 
   /* Modals */
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: 100;
     background: rgba(15, 23, 42, 0.55);
     display: flex;
     align-items: center;
@@ -449,63 +953,116 @@ const APP_STYLES = `
   }
   .modal-card {
     width: 100%;
-    max-width: 460px;
+    max-width: 440px;
+    max-height: 90vh;
+    overflow-y: auto;
     background: #ffffff;
     border-radius: 14px;
     padding: 20px;
-    box-shadow: 0 24px 60px rgba(2, 6, 23, 0.35);
+    box-shadow: 0 24px 50px rgba(2, 6, 23, 0.35);
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    max-height: 90vh;
-    overflow-y: auto;
+    gap: 10px;
   }
-  .modal-card--wide { max-width: 620px; }
-  .modal-card--receipt { max-width: 400px; }
-  .modal-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .modal-title { margin: 0; font-size: 18px; color: #0f172a; }
-  .modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid #e2e8f0; }
+  .modal-card--wide {
+    max-width: 620px;
+  }
+  .modal-card--receipt {
+    max-width: 390px;
+  }
+  .modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .modal-title {
+    margin: 0;
+    font-size: 18px;
+    color: #0f172a;
+  }
+  .modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+  }
 
-  /* Camera Preview */
+  /* Receipt */
+  .receipt-box {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    background: #ffffff;
+    border: 1px dashed #cbd5e1;
+    border-radius: 8px;
+    padding: 14px;
+    color: #0f172a;
+  }
+  .receipt-center {
+    text-align: center;
+  }
+  .receipt-divider {
+    border-top: 1px dashed #94a3b8;
+    margin: 8px 0;
+  }
+  .receipt-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .receipt-note {
+    text-align: center;
+    font-size: 11px;
+    color: #475569;
+  }
+
+  /* Camera Scanner Preview */
   .camera-preview-box {
     position: relative;
     width: 100%;
+    aspect-ratio: 4 / 3;
     background: #020617;
     border-radius: 10px;
     overflow: hidden;
-    aspect-ratio: 4 / 3;
     display: flex;
     align-items: center;
     justify-content: center;
   }
-  .camera-video { width: 100%; height: 100%; object-fit: cover; }
+  .camera-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
   .camera-target-box {
     position: absolute;
     width: 72%;
-    height: 36%;
-    border: 2px solid #38bdf8;
-    border-radius: 8px;
-    box-shadow: 0 0 0 999px rgba(2, 6, 23, 0.35);
+    height: 40%;
+    border: 2px solid #22c55e;
+    border-radius: 10px;
+    box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.35);
     pointer-events: none;
   }
 
-  /* Printable Receipt */
-  .receipt-box {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 12px;
-    background: #f8fafc;
-    border: 1px dashed #94a3b8;
-    border-radius: 8px;
-    padding: 14px;
-    color: #0f172a;
-    line-height: 1.5;
+  /* Footer & Shortcuts */
+  .shortcut-hint {
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 8px;
+    text-align: center;
   }
-  .receipt-line { display: flex; justify-content: space-between; gap: 8px; }
-  .receipt-divider { border-top: 1px dashed #94a3b8; margin: 8px 0; }
-  .shop-footer { text-align: center; font-size: 12px; color: #64748b; margin-top: 16px; }
-  .sabina-print-only { display: none; }
+  .shop-footer {
+    text-align: center;
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 10px;
+  }
+  .sabina-print-only {
+    display: none;
+  }
 
-  /* Error Boundary Fallback */
+  /* Error Boundary Card */
   .error-fallback {
     min-height: 100vh;
     display: flex;
@@ -525,10 +1082,28 @@ const APP_STYLES = `
     text-align: center;
   }
 
+  @media (max-width: 820px) {
+    .cart-page-grid {
+      grid-template-columns: 1fr;
+    }
+    .input-scanner {
+      width: 100%;
+      flex: 1 1 160px;
+    }
+    .input-search {
+      width: 180px;
+    }
+  }
+
   @media print {
-    body * { visibility: hidden; }
-    #sabina-printable-receipt, #sabina-printable-receipt * { visibility: visible; }
-    #sabina-printable-receipt {
+    body * {
+      visibility: hidden;
+    }
+    body[data-print="receipt"] #sabina-printable-receipt,
+    body[data-print="receipt"] #sabina-printable-receipt * {
+      visibility: visible;
+    }
+    body[data-print="receipt"] #sabina-printable-receipt {
       display: block !important;
       position: fixed;
       inset: 0;
@@ -537,12 +1112,25 @@ const APP_STYLES = `
       background: #ffffff;
       padding: 10px;
     }
+    body[data-print="lowstock"] #sabina-printable-lowstock,
+    body[data-print="lowstock"] #sabina-printable-lowstock * {
+      visibility: visible;
+    }
+    body[data-print="lowstock"] #sabina-printable-lowstock {
+      display: block !important;
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      background: #ffffff;
+      padding: 24px;
+      color: #0f172a;
+    }
   }
 `;
 
-// -----------------------------------------------------------------------------
-// Bilingual Text Dictionary (EN / ትግርኛ)
-// -----------------------------------------------------------------------------
+// =============================================================================
+// BILINGUAL TEXT DICTIONARY (EN / ትግርኛ)
+// =============================================================================
 const TRANSLATIONS = {
   en: {
     brandPill: 'Electronics & Cosmetics',
@@ -558,7 +1146,7 @@ const TRANSLATIONS = {
     mysqlSync: 'Local MySQL Sync',
     copyright: '© 2026 Freedom Araya. All rights reserved.',
     refresh: 'Refresh',
-    changeLogin: 'Change Login',
+    changeLogin: 'Login Hints',
     lowStockList: 'Low Stock List',
     signOut: 'Sign Out',
     todaysCash: "Today's Cash Drawer",
@@ -587,10 +1175,12 @@ const TRANSLATIONS = {
     changeDue: 'Change Due',
     completeSale: 'Complete Cash Sale',
     addCart: 'Add Cart',
+    quickAddTitle: 'Add +1 and stay on inventory list',
     restock: '+ Restock',
     writeOff: 'Damaged / Exp',
     edit: 'Edit',
     save: 'Save',
+    saveChanges: 'Save Changes',
     cancel: 'Cancel',
     delete: 'Delete',
     confirmDelete: 'Confirm?',
@@ -604,10 +1194,8 @@ const TRANSLATIONS = {
     receiptCosmeticsNote: 'Cosmetics: Final sale once opened.',
     staff: 'Staff',
     barcodePlaceholder: 'Barcode (optional)',
-    barcodeLabel: 'Barcode',
-    scannerReady: 'Scanner Ready',
-    scanModeCheckout: 'Checkout',
-    scanModeRegister: 'Register',
+    scannerReady: 'Scanner',
+    addToCartTop: 'Add to Cart',
     scanInputPlaceholder: 'Scan or type barcode...',
     scanBtn: 'Scan',
     cameraScan: 'Camera',
@@ -617,6 +1205,109 @@ const TRANSLATIONS = {
     cameraHint: 'Point your camera at a barcode to scan automatically.',
     cameraUnsupported:
       'Live camera barcode detection is not supported in this browser. Use Chrome/Edge, a USB/Bluetooth barcode scanner, or type the barcode manually.',
+    backToShop: '← Back to Shop',
+    addNewItemTitle: 'Add New Item',
+    addNewItemSubtitle:
+      'Enter all item details below, then click + Add Item to save and return to the dashboard.',
+    editItemTitle: 'Edit Item',
+    editItemSubtitle:
+      'Update item details, adjust stock, log damaged/expired units, or delete this item.',
+    stockActionsTitle: 'Stock Actions',
+    currentStockLabel: 'Current stock',
+    dangerZoneTitle: 'Danger Zone',
+    dangerZoneDesc: 'Permanently remove this item from Products and Inventory.',
+    viewReport: 'Click to view ›',
+    profitHiddenHint: 'Hidden on main page for privacy',
+    profitReportTitle: 'Net Profit Report',
+    profitReportSubtitle: 'Revenue, cost of goods, margins, and logged write-offs.',
+    addMoreItems: '+ Add More Items',
+    emptyCartText:
+      'Your cash cart is empty. Return to the shop or scan an item to begin checkout.',
+    revenueLabel: 'Cash Revenue',
+    cogsLabel: 'Cost of Goods',
+    marginLabel: 'Profit Margin',
+    writeOffLossLabel: 'Logged Write-Off Loss',
+    todayLabel: 'Today',
+    allRecordedLabel: 'All Recorded',
+    exactCash: 'Exact',
+    clearCash: 'Clear',
+    stillOwes: 'Still owes',
+    removeItem: 'Remove',
+    optionalLabel: 'optional',
+    holdCart: 'Hold Cart',
+    heldCarts: 'Held Carts',
+    restoreCart: 'Restore',
+    discardCart: 'Discard',
+    cartHeldToast: 'Cart parked — ready for the next customer.',
+    cartRestoredToast: 'Restored parked cart.',
+    goToCart: 'Go to Cart',
+    tabInventory: 'Inventory',
+    tabSales: 'Recent Sales',
+    tabWriteOffs: 'Write-Offs',
+    sortLabel: 'Sort',
+    sortName: 'Name (A–Z)',
+    sortStock: 'Lowest Stock First',
+    sortPrice: 'Highest Price',
+    sortExpiry: 'Expiring Soonest',
+    clearSearch: 'Clear',
+    colItem: 'Item',
+    colCategory: 'Category',
+    colPrice: 'Price',
+    colInStock: 'In Stock',
+    colActions: 'Actions',
+    colUnitPrice: 'Unit Price',
+    colQty: 'Quantity',
+    colLineTotal: 'Line Total',
+    colReceiptNo: 'Receipt #',
+    colTime: 'Time',
+    colItems: 'Items',
+    colReason: 'Reason',
+    colQtyLost: 'Qty Lost',
+    colCostLoss: 'Est. Cost Loss',
+    colProfit: 'Profit',
+    colBuyQty: 'Suggested Buy',
+    colEstCost: 'Est. Cost',
+    stockModalRestock: 'Quick Restock',
+    stockModalWriteOff: 'Mark Damaged / Expired',
+    quantityLabel: 'Quantity',
+    reasonLabel: 'Reason (not counted as cash sale)',
+    reasonDamaged: 'Damaged',
+    reasonExpired: 'Expired',
+    reasonLost: 'Lost / Missing',
+    addToStock: 'Add to Stock',
+    deductStock: 'Deduct Stock',
+    copyList: 'Copy List',
+    printList: 'Print List',
+    listCopiedToast: 'Low-stock shopping list copied to clipboard.',
+    lowStockEmpty: 'All items are well stocked (> 3).',
+    noItemsFound: 'No matching items found.',
+    noSalesFound: 'No cash sales recorded yet.',
+    noWriteOffsFound: 'No damaged or expired write-offs logged yet.',
+    noProfitSalesFound: 'No non-voided sales found for this period.',
+    profitPerUnit: 'Profit per unit',
+    lossPerUnit: 'Loss per unit',
+    marginWord: 'margin',
+    costBlankHint: 'Enter Cost $ to preview profit per unit and track Net Profit.',
+    sessionExpiresIn: 'Session expires in',
+    sessionExpired: 'Session expired',
+    signInAgain: 'Sign In Again',
+    reauthTitle: 'Refresh Your Login',
+    reauthSubtitle: 'Sign in again without losing items in your Cash Cart or held carts.',
+    shortcutHint: 'Shortcuts: / Search · Esc Close modal or go back',
+    categoryLabel: 'Category',
+    startingQtyLabel: 'Starting Stock Quantity',
+    expiryDateLabel: 'Expiry Date',
+    quickCashLabel: 'Quick cash',
+    missingCostNote: 'Missing cost on 1+ item',
+    voidedBadge: 'VOIDED',
+    inStockWord: 'In stock',
+    offlineBanner:
+      'Offline session active (no JWT token) — backend requests will return 401 Unauthorized. Click Sign Out and Sign In again to connect to API Gateway (port 8082).',
+    loginHintsNote:
+      'These update the quick-fill usernames on the login screen only. Passwords and accounts are verified securely by AuthService.',
+    costLabelShort: 'Cost',
+    minUnit: 'min',
+    itemsWord: 'items',
   },
   ti: {
     brandPill: 'ኤሌክትሮኒክስን ኮስሜቲክስን',
@@ -632,7 +1323,7 @@ const TRANSLATIONS = {
     mysqlSync: 'ሎካል MySQL ሲንክ',
     copyright: '© 2026 Freedom Araya. All rights reserved.',
     refresh: 'ኣሐድስ',
-    changeLogin: 'መእተዊ ቀይር',
+    changeLogin: 'ስም መእተዊ',
     lowStockList: 'ዝወሓደ ንብረት',
     signOut: 'ውጻእ',
     todaysCash: 'ናይ ሎሚ ገንዘብ',
@@ -661,10 +1352,12 @@ const TRANSLATIONS = {
     changeDue: 'ምላሽ',
     completeSale: 'መሸጣ ወድእ',
     addCart: 'ናብ ካርት',
+    quickAddTitle: '+1 ናብ ካርት ወስኽ ኣብዚ ጽናሕ',
     restock: '+ ወስኽ',
     writeOff: 'ዝተበላሸወ / ዝወደቐ',
     edit: 'ኣርም',
     save: 'ዓቅብ',
+    saveChanges: 'ለውጢ ዓቅብ',
     cancel: 'ኣትርፍ',
     delete: 'ደምስስ',
     confirmDelete: 'ርግጸኛ?',
@@ -678,10 +1371,8 @@ const TRANSLATIONS = {
     receiptCosmeticsNote: 'ኮስሜቲክስ: ምስ ተኸፍተ ኣይምለስን።',
     staff: 'ሰራሕተኛ',
     barcodePlaceholder: 'ባርኮድ (ኣማራጺ)',
-    barcodeLabel: 'ባርኮድ',
-    scannerReady: 'ስካነር ድሉው',
-    scanModeCheckout: 'መሸጣ',
-    scanModeRegister: 'ምዝገባ',
+    scannerReady: 'ስካነር',
+    addToCartTop: 'ናብ ካርት',
     scanInputPlaceholder: 'ባርኮድ ስካን ወይ ጽሓፍ...',
     scanBtn: 'ስካን',
     cameraScan: 'ካሜራ',
@@ -691,24 +1382,142 @@ const TRANSLATIONS = {
     cameraHint: 'ባርኮድ ኣብ ቅድሚ ካሜራ ኣርኢ።',
     cameraUnsupported:
       'እዚ ብራውዘር ካሜራ ስካነር ኣይድግፍን። USB/Bluetooth ስካነር ወይ ብኢድ ምእታው ተጠቐም።',
+    backToShop: '← ናብ ድኳን ተመለስ',
+    addNewItemTitle: 'ሓድሽ ኣቑሑት ወስኽ',
+    addNewItemSubtitle: 'ኩሉ ዝርዝር ኣቑሑት ምስ መላእካ "+ ኣቑሑት ወስኽ" ጠውቕ።',
+    editItemTitle: 'ኣቑሑት ኣርም',
+    editItemSubtitle: 'ዝርዝር ኣርም፣ ንብረት ወስኽ፣ ዝተበላሸወ መዝግብ ወይ ደምስስ።',
+    stockActionsTitle: 'ንብረት ምሕደራ',
+    currentStockLabel: 'ዘሎ ብዝሒ',
+    dangerZoneTitle: 'ሓደገኛ ክፋል',
+    dangerZoneDesc: 'ነዚ ኣቑሑት ካብ ዝርዝር ድኳን ንሓዋሩ ንምድምሳስ።',
+    viewReport: 'ንምርኣይ ጠውቕ ›',
+    profitHiddenHint: 'ንምስጢራውነት ኣብ ቀንዲ ገጽ ተሓቢኡ',
+    profitReportTitle: 'ጸብጻብ ጽሩይ መኽሰብ',
+    profitReportSubtitle: 'እቶት፣ ዋጋ መግዝኢ፣ መጠን መኽሰብን ዝተበላሸወን።',
+    addMoreItems: '+ ተወሳኺ ኣቑሑት ወስኽ',
+    emptyCartText: 'ካርት መሸጣ ባዶ እዩ። ናብ ድኳን ተመለስ ወይ ባርኮድ ስካን።',
+    revenueLabel: 'ጠቕላላ እቶት',
+    cogsLabel: 'ዋጋ መግዝኢ',
+    marginLabel: 'መጠን መኽሰብ',
+    writeOffLossLabel: 'ዝተበላሸወ ክሳራ',
+    todayLabel: 'ሎሚ',
+    allRecordedLabel: 'ኩሉ ዝተመዝገበ',
+    exactCash: 'ልክዕ',
+    clearCash: 'ኣጽሪ',
+    stillOwes: 'ዝተረፈ ሕሳብ',
+    removeItem: 'ኣውጽእ',
+    optionalLabel: 'ኣማራጺ',
+    holdCart: 'ካርት ኣጽንሕ',
+    heldCarts: 'ዝተዓቀቡ ካርትታት',
+    restoreCart: 'ምለስ',
+    discardCart: 'ኣጽሪ',
+    cartHeldToast: 'ካርት ተዓቂቡ ኣሎ — ቀጻሊ ዓሚል ኣተኣናግድ።',
+    cartRestoredToast: 'ዝተዓቀበ ካርት ተመሊሱ ኣሎ።',
+    goToCart: 'ናብ ካርት ኪድ',
+    tabInventory: 'ንብረት',
+    tabSales: 'ናይ ቀረባ መሸጣ',
+    tabWriteOffs: 'ዝተበላሸወ',
+    sortLabel: 'ስርዓት',
+    sortName: 'ስም (A–Z)',
+    sortStock: 'ዝወሓደ ብዝሒ',
+    sortPrice: 'ዝለዓለ ዋጋ',
+    sortExpiry: 'ግዜኡ ዝቐረበ',
+    clearSearch: 'ኣጽሪ',
+    colItem: 'ኣቑሑት',
+    colCategory: 'ዓይነት',
+    colPrice: 'ዋጋ',
+    colInStock: 'ብዝሒ',
+    colActions: 'ተግባር',
+    colUnitPrice: 'ዋጋ ሓደ',
+    colQty: 'ብዝሒ',
+    colLineTotal: 'ድምር',
+    colReceiptNo: 'ደረሰኝ #',
+    colTime: 'ሰዓት',
+    colItems: 'ኣቑሑት',
+    colReason: 'ምኽንያት',
+    colQtyLost: 'ዝጠፍአ ብዝሒ',
+    colCostLoss: 'ዝተገመተ ክሳራ',
+    colProfit: 'መኽሰብ',
+    colBuyQty: 'ዝግዛእ ብዝሒ',
+    colEstCost: 'ዝተገመተ ዋጋ',
+    stockModalRestock: 'ቅልጡፍ ምውሳኽ ንብረት',
+    stockModalWriteOff: 'ዝተበላሸወ / ዝወደቐ መዝግብ',
+    quantityLabel: 'ብዝሒ',
+    reasonLabel: 'ምኽንያት (ከም መሸጣ ኣይቁጸርን)',
+    reasonDamaged: 'ዝተበላሸወ',
+    reasonExpired: 'ግዜኡ ዝወደቐ',
+    reasonLost: 'ዝጠፍአ',
+    addToStock: 'ናብ ንብረት ወስኽ',
+    deductStock: 'ካብ ንብረት ቀንስ',
+    copyList: 'ዝርዝር ቅዳሕ',
+    printList: 'ዝርዝር ሕተም',
+    listCopiedToast: 'ናይ ዝወሓደ ንብረት ዝርዝር ተቐዲሑ ኣሎ።',
+    lowStockEmpty: 'ኩሉ ኣቑሑት እኹል ብዝሒ ኣለዎ (> 3)።',
+    noItemsFound: 'ዝተረኽበ ኣቑሑት የለን።',
+    noSalesFound: 'ክሳብ ሕጂ ዝተመዝገበ መሸጣ የለን።',
+    noWriteOffsFound: 'ዝተመዝገበ ዝተበላሸወ ንብረት የለን።',
+    noProfitSalesFound: 'ኣብዚ እዋን ዝተመዝገበ መሸጣ የለን።',
+    profitPerUnit: 'መኽሰብ ንሓደ',
+    lossPerUnit: 'ክሳራ ንሓደ',
+    marginWord: 'መጠን',
+    costBlankHint: 'መኽሰብ ንምርኣይ ዋጋ መግዝኢ ($) ኣእቱ።',
+    sessionExpiresIn: 'ግዜ መእተዊ ዝተረፎ',
+    sessionExpired: 'ግዜ መእተዊ ወዲኡ',
+    signInAgain: 'እንደገና እተው',
+    reauthTitle: 'እንደገና እተው',
+    reauthSubtitle: 'ኣብ ካርት ዘሎ ኣቑሑት ከይጠፍእ እንደገና እተው።',
+    shortcutHint: 'ኣቋራጭ: / ድለ · Esc ዕጸው ወይ ተመለስ',
+    categoryLabel: 'ዓይነት',
+    startingQtyLabel: 'መበገሲ ብዝሒ',
+    expiryDateLabel: 'ግዜ ምውዳእ',
+    quickCashLabel: 'ቅልጡፍ ገንዘብ',
+    missingCostNote: 'ኣብ 1+ ኣቑሑት ዋጋ መግዝኢ የለን',
+    voidedBadge: 'ተሰሪዙ',
+    inStockWord: 'ኣብ ስቶክ',
+    offlineBanner:
+      'ብዘይ JWT ቶከን ኣቲኻ ኣለኻ — ምሕደራ MySQL ንምጥቃም ውጻእ እሞ እንደገና እተው (port 8082)።',
+    loginHintsNote:
+      'እዚ ኣብ መእተዊ ገጽ ዝርአ ስም ተጠቃሚ ጥራይ ይቕይር። መሕለፊ ቃላት ብ AuthService ይረጋገጹ።',
+    costLabelShort: 'መግዝኢ',
+    minUnit: 'ደቒቕ',
+    itemsWord: 'ኣቑሑት',
   },
 };
 
-// -----------------------------------------------------------------------------
-// Helper Functions
-// -----------------------------------------------------------------------------
-function normalizeName(str) {
-  return String(str || '').trim().toLowerCase();
+// =============================================================================
+// PURE UTILITY HELPERS (With Safe Storage Error Handling)
+// =============================================================================
+
+/** Safely reads a string value from localStorage (returns fallback if blocked). */
+function safeGetStorageItem(key, fallback = '') {
+  try {
+    const val = window.localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-function toConsistentProductId(name) {
-  return String(name || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+/** Safely writes a string value to localStorage without crashing sandboxed frames. */
+function safeSetStorageItem(key, value) {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
 }
 
+/** Safely removes a key from localStorage. */
+function safeRemoveStorageItem(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+/** Safely parses JSON from localStorage with a fallback default. */
 function safeReadJson(key, fallback) {
   try {
     const raw = window.localStorage.getItem(key);
@@ -720,74 +1529,123 @@ function safeReadJson(key, fallback) {
   }
 }
 
+/** Safely serializes JSON into localStorage. */
 function safeWriteJson(key, value) {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore storage quota errors in restricted browsing modes
+    // Ignore quota/sandbox errors
   }
 }
 
-function saveItemMetaLocally(productId, entry) {
-  const existing = safeReadJson(STORAGE_KEYS.META, {});
-  const updated = {
-    ...existing,
-    [productId]: { ...(existing[productId] || {}), ...entry },
-  };
-  safeWriteJson(STORAGE_KEYS.META, updated);
-  return updated;
+/** Normalizes text for case-insensitive matching. */
+function normalizeName(str) {
+  return String(str ?? '').trim().toLowerCase();
 }
 
-function getCategory(product) {
-  const cat = String(product?.category || product?.description || '').toLowerCase();
-  return cat.includes('cosmetic') ? 'Cosmetics' : 'Electronics';
+/**
+ * Matches ProductController.java's slug rule so Product and Inventory share
+ * one consistent productId per item name.
+ */
+function toConsistentProductId(name) {
+  if (!name || !String(name).trim()) return '';
+  return String(name)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
+/** Returns local YYYY-MM-DD key so late-evening sales stay under "Today". */
+function getLocalDateKey(dateObj = new Date()) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Evaluates expiry urgency for cosmetics items. */
 function getExpiryStatus(expiryDate) {
   if (!expiryDate) return { status: 'none', label: '' };
-  try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const target = new Date(`${expiryDate}T00:00:00`);
-    if (Number.isNaN(target.getTime())) return { status: 'none', label: '' };
-    const diffDays = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
-    if (diffDays < 0) return { status: 'expired', label: `Expired (${expiryDate})` };
-    if (diffDays <= 30) return { status: 'soon', label: `Exp in ${diffDays}d` };
-    return { status: 'ok', label: `Exp ${expiryDate}` };
-  } catch {
-    return { status: 'none', label: '' };
-  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const target = new Date(`${expiryDate}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return { status: 'none', label: '' };
+  const diffDays = Math.ceil((target - today) / (1000 * 60 * 60 * 24));
+  if (diffDays < 0) return { status: 'expired', label: `Expired (${expiryDate})` };
+  if (diffDays <= 30) return { status: 'soon', label: `Exp in ${diffDays}d` };
+  return { status: 'ok', label: `Exp ${expiryDate}` };
 }
 
-function decodeJwtPayload(jwtToken) {
+/** Decodes the payload segment of a JWT offline to read role and exp timestamp. */
+function decodeJwtPayload(jwt) {
   try {
-    const parts = String(jwtToken || '').split('.');
+    const parts = String(jwt || '').split('.');
     if (parts.length !== 3) return null;
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(atob(base64));
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    return JSON.parse(window.atob(padded));
   } catch {
     return null;
   }
 }
 
-function getDefaultLocalCreds() {
-  return safeReadJson(STORAGE_KEYS.LOCAL_CREDS, {
-    admin: { username: 'Fridom', password: 'password123' },
-    employee: { username: 'employee', password: 'emp123' },
+/** Computes unit profit and gross margin % for live Add/Edit form previews. */
+function getUnitProfitStats(priceStr, costStr) {
+  if (costStr === '' || costStr == null) return null;
+  const p = parseFloat(priceStr);
+  const c = parseFloat(costStr);
+  if (Number.isNaN(p) || Number.isNaN(c) || p < 0 || c < 0) return null;
+  const profit = p - c;
+  const margin = p > 0 ? (profit / p) * 100 : 0;
+  return { profit, margin, isLoss: profit < 0 };
+}
+
+/** Copies text using Clipboard API with a textarea fallback for older/HTTP browsers. */
+async function copyTextSafely(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', 'true');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Non-sensitive default username hints for quick-fill on the login card. */
+function getLocalUserHints() {
+  return safeReadJson(STORAGE_KEYS.LOCAL_USER_HINTS, {
+    adminUsername: 'Fridom',
+    employeeUsername: 'employee',
   });
 }
 
-// -----------------------------------------------------------------------------
-// Offline Split Background Artwork (Electronics & Cosmetics)
-// -----------------------------------------------------------------------------
-function LoginBackgroundArt() {
+// =============================================================================
+// OFFLINE SPLIT BACKGROUND ARTWORK (Electronics & Cosmetics)
+// =============================================================================
+function SplitElectronicsCosmeticsBg() {
   return (
     <svg
       className="login-bg-art"
       viewBox="0 0 1440 900"
       preserveAspectRatio="xMidYMid slice"
       role="img"
-      aria-label="Sabina Shop Electronics (phones, washing machine, cables) and Cosmetics (perfume, lipstick, wig) background"
+      aria-label="Sabina Shop Electronics and Cosmetics background"
     >
       <defs>
         <linearGradient id="fullSplitBg" x1="0" y1="0" x2="1" y2="1">
@@ -811,21 +1669,11 @@ function LoginBackgroundArt() {
           <stop offset="50%" stopColor="#1e293b" />
           <stop offset="100%" stopColor="#0f172a" />
         </linearGradient>
-        <linearGradient id="phoneBackGlass" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#334155" />
-          <stop offset="45%" stopColor="#1e293b" />
-          <stop offset="100%" stopColor="#0f172a" />
-        </linearGradient>
         <linearGradient id="phoneOled" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#0ea5e9" />
           <stop offset="45%" stopColor="#6366f1" />
           <stop offset="100%" stopColor="#ec4899" />
         </linearGradient>
-        <radialGradient id="cameraLens" cx="35%" cy="35%" r="65%">
-          <stop offset="0%" stopColor="#38bdf8" />
-          <stop offset="40%" stopColor="#0f172a" />
-          <stop offset="100%" stopColor="#020617" />
-        </radialGradient>
         <linearGradient id="washerBody" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#f8fafc" />
           <stop offset="55%" stopColor="#e2e8f0" />
@@ -833,8 +1681,7 @@ function LoginBackgroundArt() {
         </linearGradient>
         <linearGradient id="washerChrome" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#f1f5f9" />
-          <stop offset="35%" stopColor="#94a3b8" />
-          <stop offset="65%" stopColor="#f8fafc" />
+          <stop offset="50%" stopColor="#94a3b8" />
           <stop offset="100%" stopColor="#475569" />
         </linearGradient>
         <radialGradient id="washerDrum" cx="42%" cy="38%" r="62%">
@@ -842,11 +1689,6 @@ function LoginBackgroundArt() {
           <stop offset="55%" stopColor="#1e293b" />
           <stop offset="100%" stopColor="#020617" />
         </radialGradient>
-        <linearGradient id="cableMetal" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#cbd5e1" />
-          <stop offset="50%" stopColor="#f8fafc" />
-          <stop offset="100%" stopColor="#64748b" />
-        </linearGradient>
         <linearGradient id="perfumeGlass" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0.92" />
           <stop offset="30%" stopColor="#fce7f3" stopOpacity="0.88" />
@@ -859,36 +1701,19 @@ function LoginBackgroundArt() {
         </linearGradient>
         <linearGradient id="goldMetallic" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#b45309" />
-          <stop offset="30%" stopColor="#fde68a" />
-          <stop offset="65%" stopColor="#f59e0b" />
+          <stop offset="35%" stopColor="#fde68a" />
+          <stop offset="70%" stopColor="#f59e0b" />
           <stop offset="100%" stopColor="#92400e" />
         </linearGradient>
         <linearGradient id="lipstickRed" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#9f1239" />
-          <stop offset="38%" stopColor="#f43f5e" />
-          <stop offset="65%" stopColor="#e11d48" />
+          <stop offset="40%" stopColor="#f43f5e" />
           <stop offset="100%" stopColor="#881337" />
         </linearGradient>
         <linearGradient id="lipstickTube" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#020617" />
-          <stop offset="35%" stopColor="#334155" />
-          <stop offset="70%" stopColor="#0f172a" />
+          <stop offset="40%" stopColor="#334155" />
           <stop offset="100%" stopColor="#020617" />
-        </linearGradient>
-        <linearGradient id="wigHairBase" x1="0" y1="0" x2="0.8" y2="1">
-          <stop offset="0%" stopColor="#451a03" />
-          <stop offset="35%" stopColor="#291206" />
-          <stop offset="70%" stopColor="#1c0d07" />
-          <stop offset="100%" stopColor="#0c0705" />
-        </linearGradient>
-        <linearGradient id="wigHighlight" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#b45309" stopOpacity="0.72" />
-          <stop offset="50%" stopColor="#f59e0b" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#78350f" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id="mannequinHead" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#fde8d7" />
-          <stop offset="100%" stopColor="#d6a584" />
         </linearGradient>
       </defs>
 
@@ -898,186 +1723,84 @@ function LoginBackgroundArt() {
       <circle cx="240" cy="450" r="320" fill="none" stroke="#38bdf8" strokeOpacity="0.12" strokeWidth="2" />
       <circle cx="1200" cy="450" r="320" fill="none" stroke="#f472b6" strokeOpacity="0.12" strokeWidth="2" />
 
-      <text x="58" y="82" fill="#7dd3fc" fontSize="22" fontWeight="700" letterSpacing="4" opacity="0.88">ELECTRONICS</text>
-
-      {/* Smartphones (rear triple-camera + front OLED) */}
-      <g transform="translate(52, 114)" filter="url(#studioShadow)">
-        <g transform="translate(110, 12) rotate(7)">
-          <rect x="0" y="0" width="130" height="248" rx="24" fill="url(#phoneBackGlass)" stroke="#94a3b8" strokeWidth="3.5" />
-          <rect x="14" y="14" width="60" height="62" rx="14" fill="#0f172a" stroke="#64748b" strokeWidth="1.8" />
-          <circle cx="31" cy="30" r="11" fill="#1e293b" stroke="#cbd5e1" strokeWidth="2" />
-          <circle cx="31" cy="30" r="6.5" fill="url(#cameraLens)" />
-          <circle cx="29" cy="28" r="2" fill="#ffffff" opacity="0.7" />
-          <circle cx="31" cy="59" r="11" fill="#1e293b" stroke="#cbd5e1" strokeWidth="2" />
-          <circle cx="31" cy="59" r="6.5" fill="url(#cameraLens)" />
-          <circle cx="29" cy="57" r="2" fill="#ffffff" opacity="0.7" />
-          <circle cx="57" cy="45" r="11" fill="#1e293b" stroke="#cbd5e1" strokeWidth="2" />
-          <circle cx="57" cy="45" r="6.5" fill="url(#cameraLens)" />
-          <circle cx="55" cy="43" r="2" fill="#ffffff" opacity="0.7" />
-          <circle cx="57" cy="24" r="4" fill="#fef08a" />
-          <circle cx="57" cy="64" r="3.5" fill="#020617" stroke="#475569" strokeWidth="1" />
-          <path d="M18 110 L114 48 L114 96 L18 160 Z" fill="#ffffff" opacity="0.06" />
-          <circle cx="65" cy="134" r="12" fill="#94a3b8" opacity="0.28" />
-        </g>
-        <g transform="translate(0, 0)">
-          <rect x="-3" y="54" width="3" height="22" rx="1.5" fill="#94a3b8" />
-          <rect x="-3" y="84" width="3" height="32" rx="1.5" fill="#94a3b8" />
-          <rect x="134" y="68" width="3" height="40" rx="1.5" fill="#94a3b8" />
-          <rect x="0" y="0" width="134" height="258" rx="25" fill="url(#phoneTitanium)" stroke="#cbd5e1" strokeWidth="3" />
-          <rect x="7" y="7" width="120" height="244" rx="19" fill="url(#phoneOled)" />
-          <circle cx="94" cy="84" r="40" fill="#fde047" opacity="0.22" />
-          <circle cx="38" cy="172" r="46" fill="#38bdf8" opacity="0.32" />
-          <rect x="46" y="15" width="42" height="10" rx="5" fill="#020617" />
-          <circle cx="79" cy="20" r="2.6" fill="#1e3a8a" />
-          <text x="67" y="68" textAnchor="middle" fill="#ffffff" fontSize="26" fontWeight="700" opacity="0.95">9:41</text>
-          <rect x="26" y="82" width="82" height="10" rx="5" fill="#ffffff" opacity="0.35" />
-          <rect x="19" y="198" width="20" height="20" rx="5" fill="#ffffff" opacity="0.88" />
-          <rect x="45" y="198" width="20" height="20" rx="5" fill="#38bdf8" opacity="0.92" />
-          <rect x="71" y="198" width="20" height="20" rx="5" fill="#34d399" opacity="0.92" />
-          <rect x="97" y="198" width="20" height="20" rx="5" fill="#f472b6" opacity="0.92" />
-          <rect x="44" y="238" width="46" height="4" rx="2" fill="#ffffff" opacity="0.85" />
-          <path d="M12 24 L118 8 L124 72 L12 146 Z" fill="#ffffff" opacity="0.14" />
-        </g>
+      {/* Left: Electronics */}
+      <text x="58" y="82" fill="#7dd3fc" fontSize="22" fontWeight="700" letterSpacing="4" opacity="0.88">
+        ELECTRONICS
+      </text>
+      <g transform="translate(64, 120)" filter="url(#studioShadow)">
+        <rect x="0" y="0" width="134" height="258" rx="25" fill="url(#phoneTitanium)" stroke="#cbd5e1" strokeWidth="3" />
+        <rect x="7" y="7" width="120" height="244" rx="19" fill="url(#phoneOled)" />
+        <rect x="46" y="15" width="42" height="10" rx="5" fill="#020617" />
+        <text x="67" y="68" textAnchor="middle" fill="#ffffff" fontSize="26" fontWeight="700" opacity="0.95">
+          9:41
+        </text>
+        <rect x="26" y="82" width="82" height="10" rx="5" fill="#ffffff" opacity="0.35" />
+        <rect x="44" y="238" width="46" height="4" rx="2" fill="#ffffff" opacity="0.85" />
       </g>
-
-      {/* Front-Load Washing Machine */}
-      <g transform="translate(48, 424)" filter="url(#studioShadow)">
-        <rect x="22" y="346" width="24" height="10" rx="3" fill="#1e293b" />
-        <rect x="214" y="346" width="24" height="10" rx="3" fill="#1e293b" />
+      <g transform="translate(52, 424)" filter="url(#studioShadow)">
         <rect x="0" y="0" width="260" height="348" rx="16" fill="url(#washerBody)" stroke="#94a3b8" strokeWidth="3" />
         <rect x="4" y="4" width="252" height="66" rx="12" fill="#1e293b" />
-        <rect x="14" y="14" width="76" height="44" rx="6" fill="#e2e8f0" stroke="#94a3b8" strokeWidth="1.5" />
-        <rect x="28" y="44" width="48" height="6" rx="3" fill="#94a3b8" />
         <circle cx="132" cy="36" r="20" fill="url(#washerChrome)" stroke="#475569" strokeWidth="2" />
-        <circle cx="132" cy="36" r="13" fill="#0f172a" />
-        <line x1="132" y1="24" x2="132" y2="32" stroke="#38bdf8" strokeWidth="3" strokeLinecap="round" />
         <rect x="166" y="15" width="78" height="42" rx="6" fill="#020617" stroke="#334155" strokeWidth="1.5" />
-        <text x="205" y="37" textAnchor="middle" fill="#38bdf8" fontSize="16" fontWeight="700" fontFamily="monospace">0:45</text>
-        <circle cx="182" cy="48" r="2.8" fill="#22c55e" />
-        <circle cx="195" cy="48" r="2.8" fill="#38bdf8" />
-        <circle cx="208" cy="48" r="2.8" fill="#94a3b8" />
-        <circle cx="226" cy="48" r="4" fill="#ef4444" />
-        <line x1="6" y1="76" x2="254" y2="76" stroke="#cbd5e1" strokeWidth="2" />
+        <text x="205" y="37" textAnchor="middle" fill="#38bdf8" fontSize="16" fontWeight="700" fontFamily="monospace">
+          0:45
+        </text>
         <circle cx="130" cy="202" r="96" fill="url(#washerChrome)" stroke="#64748b" strokeWidth="3" />
         <circle cx="130" cy="202" r="80" fill="#0f172a" />
         <circle cx="130" cy="202" r="70" fill="url(#washerDrum)" />
-        <circle cx="130" cy="202" r="48" fill="none" stroke="#64748b" strokeWidth="2" strokeDasharray="4 6" opacity="0.65" />
-        <circle cx="130" cy="202" r="26" fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="3 6" opacity="0.55" />
-        <path d="M90 164 L112 186" stroke="#cbd5e1" strokeWidth="7" strokeLinecap="round" opacity="0.45" />
-        <path d="M172 170 L150 190" stroke="#cbd5e1" strokeWidth="7" strokeLinecap="round" opacity="0.45" />
-        <path d="M130 256 L130 230" stroke="#cbd5e1" strokeWidth="7" strokeLinecap="round" opacity="0.45" />
         <path d="M68 220 Q100 205 130 220 T192 216 A70 70 0 0 1 68 220 Z" fill="#38bdf8" opacity="0.28" />
-        <path d="M84 156 A68 68 0 0 1 174 152 Q132 178 84 156 Z" fill="#ffffff" opacity="0.24" />
-        <rect x="206" y="182" width="12" height="40" rx="6" fill="#0f172a" stroke="#94a3b8" strokeWidth="1.5" />
-        <rect x="36" y="186" width="8" height="32" rx="4" fill="#64748b" />
-        <rect x="188" y="308" width="52" height="24" rx="5" fill="#cbd5e1" stroke="#94a3b8" strokeWidth="1.5" />
       </g>
-
-      {/* Coiled Braided Charging Cables */}
-      <g transform="translate(320, 210)" filter="url(#studioShadow)">
-        <ellipse cx="92" cy="185" rx="64" ry="86" fill="none" stroke="#0f172a" strokeWidth="15" />
+      <g transform="translate(300, 210)" filter="url(#studioShadow)">
         <ellipse cx="92" cy="185" rx="64" ry="86" fill="none" stroke="#38bdf8" strokeWidth="9" strokeDasharray="6 4" opacity="0.85" />
-        <ellipse cx="96" cy="189" rx="52" ry="74" fill="none" stroke="#1e293b" strokeWidth="13" />
         <ellipse cx="96" cy="189" rx="52" ry="74" fill="none" stroke="#e2e8f0" strokeWidth="7" opacity="0.82" />
-        <rect x="20" y="174" width="38" height="18" rx="5" fill="#0284c7" stroke="#bae6fd" strokeWidth="1.5" />
-        <path d="M88 99 C88 45, 138 56, 138 14" fill="none" stroke="#0f172a" strokeWidth="13" strokeLinecap="round" />
-        <path d="M88 99 C88 45, 138 56, 138 14" fill="none" stroke="#38bdf8" strokeWidth="7" strokeLinecap="round" />
-        <g transform="translate(124, -46)">
-          <rect x="8" y="48" width="12" height="16" rx="3" fill="#334155" />
-          <line x1="8" y1="53" x2="20" y2="53" stroke="#94a3b8" strokeWidth="1.5" />
-          <line x1="8" y1="58" x2="20" y2="58" stroke="#94a3b8" strokeWidth="1.5" />
-          <rect x="3" y="20" width="22" height="30" rx="5" fill="#0f172a" stroke="#7dd3fc" strokeWidth="2" />
-          <circle cx="14" cy="35" r="3.5" fill="#38bdf8" />
-          <rect x="7" y="2" width="14" height="19" rx="3" fill="url(#cableMetal)" stroke="#64748b" strokeWidth="1.2" />
-          <rect x="10" y="6" width="8" height="3" rx="1" fill="#475569" />
-        </g>
-        <path d="M112 268 C132 315, 76 335, 76 378" fill="none" stroke="#1e293b" strokeWidth="13" strokeLinecap="round" />
-        <path d="M112 268 C132 315, 76 335, 76 378" fill="none" stroke="#e2e8f0" strokeWidth="7" strokeLinecap="round" />
-        <g transform="translate(60, 376)">
-          <rect x="10" y="0" width="12" height="14" rx="3" fill="#475569" />
-          <rect x="2" y="12" width="28" height="34" rx="5" fill="#f8fafc" stroke="#94a3b8" strokeWidth="2" />
-          <rect x="6" y="46" width="20" height="24" rx="2" fill="url(#cableMetal)" stroke="#64748b" strokeWidth="1.5" />
-          <rect x="10" y="54" width="4" height="6" rx="1" fill="#1e293b" />
-          <rect x="18" y="54" width="4" height="6" rx="1" fill="#1e293b" />
-        </g>
       </g>
 
-      <text x="1165" y="82" fill="#fbcfe8" fontSize="22" fontWeight="700" letterSpacing="4" opacity="0.88">COSMETICS</text>
-
-      {/* Faceted Perfume Bottle */}
-      <g transform="translate(952, 168)" filter="url(#studioShadow)">
+      {/* Right: Cosmetics */}
+      <text x="1165" y="82" fill="#fbcfe8" fontSize="22" fontWeight="700" letterSpacing="4" opacity="0.88">
+        COSMETICS
+      </text>
+      <g transform="translate(1010, 168)" filter="url(#studioShadow)">
         <rect x="52" y="0" width="66" height="44" rx="10" fill="url(#perfumeGlass)" stroke="#ffffff" strokeWidth="2.5" />
-        <rect x="66" y="8" width="14" height="28" rx="4" fill="#ffffff" opacity="0.45" />
-        <rect x="64" y="44" width="42" height="22" rx="4" fill="url(#goldMetallic)" stroke="#fef08a" strokeWidth="1.2" />
-        <rect x="58" y="64" width="54" height="10" rx="3" fill="url(#goldMetallic)" />
+        <rect x="64" y="44" width="42" height="22" rx="4" fill="url(#goldMetallic)" />
         <rect x="14" y="74" width="142" height="186" rx="26" fill="url(#perfumeGlass)" stroke="#fce7f3" strokeWidth="4" />
         <rect x="24" y="104" width="122" height="134" rx="16" fill="url(#perfumeLiquid)" opacity="0.92" />
-        <ellipse cx="85" cy="105" rx="58" ry="6" fill="#ffe4e6" opacity="0.65" />
-        <path d="M85 74 L85 234 Q85 240 94 242" fill="none" stroke="#ffffff" strokeWidth="2.2" opacity="0.55" />
         <rect x="40" y="132" width="90" height="72" rx="8" fill="#fffaf0" stroke="#f59e0b" strokeWidth="2" />
-        <text x="85" y="160" textAnchor="middle" fill="#9d174d" fontSize="13" fontWeight="800" letterSpacing="2">SABINA</text>
-        <line x1="56" y1="170" x2="114" y2="170" stroke="#f59e0b" strokeWidth="1.5" />
-        <text x="85" y="186" textAnchor="middle" fill="#64748b" fontSize="9" fontWeight="600" letterSpacing="1.5">EAU DE PARFUM</text>
-        <rect x="22" y="84" width="10" height="156" rx="5" fill="#ffffff" opacity="0.35" />
-        <rect x="138" y="92" width="6" height="140" rx="3" fill="#ffffff" opacity="0.22" />
+        <text x="85" y="160" textAnchor="middle" fill="#9d174d" fontSize="13" fontWeight="800" letterSpacing="2">
+          SABINA
+        </text>
+        <text x="85" y="186" textAnchor="middle" fill="#64748b" fontSize="9" fontWeight="600" letterSpacing="1.5">
+          EAU DE PARFUM
+        </text>
       </g>
-
-      {/* Styled Wig on Boutique Stand */}
-      <g transform="translate(1134, 118)" filter="url(#studioShadow)">
-        <ellipse cx="136" cy="366" rx="68" ry="15" fill="url(#goldMetallic)" stroke="#fef08a" strokeWidth="1.5" />
-        <rect x="128" y="294" width="16" height="72" rx="4" fill="url(#goldMetallic)" />
-        <path d="M98 280 Q136 306 174 280 L158 242 L114 242 Z" fill="url(#mannequinHead)" opacity="0.92" />
-        <path d="M66 130 C38 190, 26 266, 48 338 C68 352, 92 346, 104 328 L168 328 C182 348, 206 352, 224 334 C248 264, 234 186, 206 130 Z" fill="#140905" />
-        <ellipse cx="136" cy="176" rx="46" ry="62" fill="url(#mannequinHead)" />
-        <path d="M114 176 Q122 182 130 176" fill="none" stroke="#7c2d12" strokeWidth="2" strokeLinecap="round" opacity="0.55" />
-        <path d="M142 176 Q150 182 158 176" fill="none" stroke="#7c2d12" strokeWidth="2" strokeLinecap="round" opacity="0.55" />
-        <path d="M126 206 Q136 213 146 206" fill="none" stroke="#be185d" strokeWidth="3" strokeLinecap="round" opacity="0.7" />
-        <path d="M136 44 C82 44, 52 90, 48 156 C44 220, 32 274, 54 330 C74 342, 98 318, 98 278 C98 232, 92 176, 102 134 C110 108, 124 94, 136 92 C148 94, 162 108, 170 134 C180 176, 174 232, 174 278 C174 318, 198 342, 218 330 C240 274, 228 220, 224 156 C220 90, 190 44, 136 44 Z" fill="url(#wigHairBase)" stroke="#78350f" strokeWidth="2" />
-        <path d="M136 48 L136 92" stroke="#fde8d7" strokeWidth="2.5" strokeLinecap="round" opacity="0.75" />
-        <path d="M108 72 C74 108, 62 182, 72 252 C76 280, 62 304, 56 320" fill="none" stroke="url(#wigHighlight)" strokeWidth="11" strokeLinecap="round" />
-        <path d="M164 72 C198 108, 210 182, 200 252 C196 280, 210 304, 216 320" fill="none" stroke="url(#wigHighlight)" strokeWidth="11" strokeLinecap="round" />
-        <path d="M90 120 C76 168, 86 216, 78 274" fill="none" stroke="#f59e0b" strokeWidth="3" strokeLinecap="round" opacity="0.38" />
-        <path d="M182 120 C196 168, 186 216, 194 274" fill="none" stroke="#f59e0b" strokeWidth="3" strokeLinecap="round" opacity="0.38" />
-        <path d="M122 58 C92 74, 70 118, 66 166" fill="none" stroke="#fde68a" strokeWidth="2.5" strokeLinecap="round" opacity="0.3" />
-        <path d="M150 58 C180 74, 202 118, 206 166" fill="none" stroke="#fde68a" strokeWidth="2.5" strokeLinecap="round" opacity="0.3" />
-      </g>
-
-      {/* Open Lipstick + Cap */}
-      <g transform="translate(1032, 520)" filter="url(#studioShadow)">
-        <g transform="translate(0, 0)">
-          <path d="M36 96 L36 32 C36 8, 84 4, 84 40 L84 96 Z" fill="url(#lipstickRed)" />
-          <ellipse cx="60" cy="24" rx="22" ry="12" transform="rotate(-24 60 24)" fill="#fb7185" opacity="0.92" />
-          <path d="M46 38 L46 90" stroke="#ffe4e6" strokeWidth="5" strokeLinecap="round" opacity="0.55" />
-          <rect x="28" y="96" width="64" height="58" rx="4" fill="url(#goldMetallic)" stroke="#fef08a" strokeWidth="1.2" />
-          <rect x="38" y="102" width="10" height="46" rx="3" fill="#ffffff" opacity="0.32" />
-          <rect x="20" y="152" width="80" height="150" rx="10" fill="url(#lipstickTube)" stroke="#f9a8d4" strokeWidth="2.5" />
-          <rect x="20" y="160" width="80" height="8" fill="url(#goldMetallic)" />
-          <rect x="32" y="176" width="10" height="114" rx="5" fill="#ffffff" opacity="0.12" />
-        </g>
-        <g transform="translate(142, 178) rotate(24)">
-          <rect x="0" y="0" width="76" height="122" rx="10" fill="url(#lipstickTube)" stroke="#f9a8d4" strokeWidth="2.2" />
-          <rect x="0" y="102" width="76" height="10" fill="url(#goldMetallic)" />
-          <rect x="14" y="14" width="10" height="80" rx="5" fill="#ffffff" opacity="0.14" />
-        </g>
-        <circle cx="152" cy="74" r="6" fill="#fde68a" opacity="0.82" />
-        <circle cx="242" cy="126" r="4.5" fill="#fbcfe8" opacity="0.78" />
-        <circle cx="-18" cy="232" r="5" fill="#f9a8d4" opacity="0.72" />
+      <g transform="translate(1090, 520)" filter="url(#studioShadow)">
+        <path d="M36 96 L36 32 C36 8, 84 4, 84 40 L84 96 Z" fill="url(#lipstickRed)" />
+        <rect x="28" y="96" width="64" height="58" rx="4" fill="url(#goldMetallic)" />
+        <rect x="20" y="152" width="80" height="150" rx="10" fill="url(#lipstickTube)" stroke="#f9a8d4" strokeWidth="2.5" />
+        <rect x="20" y="160" width="80" height="8" fill="url(#goldMetallic)" />
       </g>
     </svg>
   );
 }
 
-// -----------------------------------------------------------------------------
-// Error Boundary (prevents blank screen on unexpected runtime errors)
-// -----------------------------------------------------------------------------
-class AppErrorBoundary extends React.Component {
+// =============================================================================
+// REACT ERROR BOUNDARY (Prevents White Screen Crashes)
+// =============================================================================
+class ShopErrorBoundary extends Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, errorMessage: '' };
   }
 
   static getDerivedStateFromError(error) {
-    return { hasError: true, message: error?.message || 'Unexpected application error' };
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected interface error.',
+    };
+  }
+
+  componentDidCatch(error, info) {
+    // Log diagnostics safely to browser console for troubleshooting
+    console.error('Sabina Shop UI caught an error:', error, info);
   }
 
   render() {
@@ -1087,14 +1810,16 @@ class AppErrorBoundary extends React.Component {
           <style>{APP_STYLES}</style>
           <div className="error-fallback">
             <div className="error-fallback-card">
-              <h2 style={{ marginTop: 0, color: '#b91c1c' }}>Something went wrong</h2>
-              <p style={{ fontSize: 13, color: '#475569' }}>{this.state.message}</p>
+              <h2 style={{ margin: '0 0 8px', color: '#b91c1c' }}>Sabina Shop Hit an Error</h2>
+              <p style={{ margin: '0 0 16px', fontSize: 13, color: '#475569' }}>
+                {this.state.errorMessage}
+              </p>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => this.setState({ hasError: false, message: '' })}
+                onClick={() => window.location.reload()}
               >
-                Reload Screen
+                Reload Sabina Shop
               </button>
             </div>
           </div>
@@ -1105,25 +1830,27 @@ class AppErrorBoundary extends React.Component {
   }
 }
 
-// -----------------------------------------------------------------------------
-// Main Shop Application Component
-// -----------------------------------------------------------------------------
+// =============================================================================
+// MAIN APPLICATION COMPONENT
+// =============================================================================
 function SabinaShopApp() {
-  const [lang, setLang] = useState(() => window.localStorage.getItem(STORAGE_KEYS.LANG) || 'en');
-  const t = TRANSLATIONS[lang] || TRANSLATIONS.en;
+  // ---------------------------------------------------------------------------
+  // Authentication & Preferences State
+  // ---------------------------------------------------------------------------
+  const [lang, setLang] = useState(() => safeGetStorageItem(STORAGE_KEYS.LANG, 'en'));
+  const [token, setToken] = useState(() => safeGetStorageItem(STORAGE_KEYS.TOKEN, ''));
+  const [username, setUsername] = useState(() => safeGetStorageItem(STORAGE_KEYS.USER, ''));
+  const [role, setRole] = useState(() => safeGetStorageItem(STORAGE_KEYS.ROLE, 'ADMIN'));
 
-  const [token, setToken] = useState(() => window.localStorage.getItem(STORAGE_KEYS.TOKEN) || '');
-  const [username, setUsername] = useState(() => window.localStorage.getItem(STORAGE_KEYS.USER) || '');
-  const [role, setRole] = useState(() => window.localStorage.getItem(STORAGE_KEYS.ROLE) || 'ADMIN');
-
-  // Login Form State
-  const [loginRolePick, setLoginRolePick] = useState('admin');
-  const [loginUser, setLoginUser] = useState('Fridom');
-  const [loginPass, setLoginPass] = useState('password123');
+  const [loginRoleTab, setLoginRoleTab] = useState('admin');
+  const [loginUser, setLoginUser] = useState(() => getLocalUserHints().adminUsername || 'Fridom');
+  const [loginPass, setLoginPass] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
 
-  // Backend Data & Local Metadata State
+  // ---------------------------------------------------------------------------
+  // Shop Catalog, Inventory & Persistent Logs State
+  // ---------------------------------------------------------------------------
   const [products, setProducts] = useState([]);
   const [inventoryMap, setInventoryMap] = useState({});
   const [itemMeta, setItemMeta] = useState(() => safeReadJson(STORAGE_KEYS.META, {}));
@@ -1132,11 +1859,19 @@ function SabinaShopApp() {
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
 
-  // Filters & Search
+  // ---------------------------------------------------------------------------
+  // Navigation ('main' | 'add-item' | 'edit-item' | 'cart' | 'profit'), Tabs & Sorting
+  // ---------------------------------------------------------------------------
+  const [activePage, setActivePage] = useState('main');
+  const [mainTab, setMainTab] = useState('inventory');
+  const [profitScope, setProfitScope] = useState('today');
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchTerm, setSearchTerm] = useState('');
+  const [sortBy, setSortBy] = useState('name-asc');
 
-  // Add Item Form State (Admin)
+  // ---------------------------------------------------------------------------
+  // Add New Item Form State (Admin)
+  // ---------------------------------------------------------------------------
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState('Electronics');
   const [newPrice, setNewPrice] = useState('');
@@ -1146,8 +1881,11 @@ function SabinaShopApp() {
   const [newBatchCode, setNewBatchCode] = useState('');
   const [newBarcode, setNewBarcode] = useState('');
 
-  // Inline Edit & Delete State (Admin)
+  // ---------------------------------------------------------------------------
+  // Dedicated Edit Item & Delete Confirmation State (Admin)
+  // ---------------------------------------------------------------------------
   const [editingId, setEditingId] = useState(null);
+  const [editingProduct, setEditingProduct] = useState(null);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('Electronics');
   const [editPrice, setEditPrice] = useState('');
@@ -1157,317 +1895,137 @@ function SabinaShopApp() {
   const [editBarcode, setEditBarcode] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
-  // Cash Cart & Discounts State
+  // ---------------------------------------------------------------------------
+  // Cash Cart, Held Carts, Pulse & Discounts State
+  // ---------------------------------------------------------------------------
   const [cart, setCart] = useState([]);
+  const [heldCarts, setHeldCarts] = useState(() => safeReadJson(STORAGE_KEYS.HELD_CARTS, []));
+  const [cartPulse, setCartPulse] = useState(false);
   const [discountType, setDiscountType] = useState('percent');
   const [discountValue, setDiscountValue] = useState('');
   const [cashReceived, setCashReceived] = useState('');
 
-  // Modals State
+  // ---------------------------------------------------------------------------
+  // Scanner State (USB/Bluetooth HID + Camera + Sound)
+  // ---------------------------------------------------------------------------
+  const [manualBarcode, setManualBarcode] = useState('');
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lastScannedInfo, setLastScannedInfo] = useState(null);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+
+  // ---------------------------------------------------------------------------
+  // Modals & Session Timeout State (JWT expires after 30 minutes)
+  // ---------------------------------------------------------------------------
+  const [sessionMinsLeft, setSessionMinsLeft] = useState(null);
+  const [showReauthModal, setShowReauthModal] = useState(false);
+  const [reauthUser, setReauthUser] = useState('');
+  const [reauthPass, setReauthPass] = useState('');
+  const [reauthError, setReauthError] = useState('');
+  const [reauthLoading, setReauthLoading] = useState(false);
+
   const [stockModalProduct, setStockModalProduct] = useState(null);
   const [stockModalMode, setStockModalMode] = useState('restock');
   const [stockModalQty, setStockModalQty] = useState('10');
   const [stockModalReason, setStockModalReason] = useState('Damaged');
 
-  const [lastCompletedSale, setLastCompletedSale] = useState(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [lastCompletedSale, setLastCompletedSale] = useState(null);
   const [showLowStockModal, setShowLowStockModal] = useState(false);
-  const [showAdminCredsModal, setShowAdminCredsModal] = useState(false);
-  const [newAdminUser, setNewAdminUser] = useState('Fridom');
-  const [newAdminPass, setNewAdminPass] = useState('');
-  const [newEmpUser, setNewEmpUser] = useState('employee');
-  const [newEmpPass, setNewEmpPass] = useState('');
+  const [showUserHintsModal, setShowUserHintsModal] = useState(false);
+  const [hintAdminUser, setHintAdminUser] = useState('');
+  const [hintEmpUser, setHintEmpUser] = useState('');
+  const [printMode, setPrintMode] = useState('receipt');
 
-  // Barcode Scanner State & Refs
-  const [scanMode, setScanMode] = useState('checkout');
-  const [manualBarcode, setManualBarcode] = useState('');
-  const [lastScannedInfo, setLastScannedInfo] = useState(null);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [showCameraModal, setShowCameraModal] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-
+  // Refs for focus management, camera video, and HID scan buffering
   const newNameInputRef = useRef(null);
   const newBarcodeInputRef = useRef(null);
+  const editNameInputRef = useRef(null);
+  const editBarcodeInputRef = useRef(null);
+  const searchInputRef = useRef(null);
   const scanInputRef = useRef(null);
   const cameraVideoRef = useRef(null);
   const scanBufferRef = useRef({ code: '', lastTime: 0 });
   const processScannedBarcodeRef = useRef(null);
 
+  const t = TRANSLATIONS[lang] || TRANSLATIONS.en;
   const isAdmin = String(role).toUpperCase().includes('ADMIN');
 
-  const showToast = useCallback((message, isError = false) => {
-    setToast({ message, isError, id: Date.now() });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return undefined;
-    const timer = window.setTimeout(() => setToast(null), 4200);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
-  const changeLanguage = (nextLang) => {
-    setLang(nextLang);
-    window.localStorage.setItem(STORAGE_KEYS.LANG, nextLang);
-  };
-
-  // Detect fallback offline/non-JWT sessions so the UI can warn before backend calls fail with 401
+  // Detect stale offline/fake fallback tokens so the UI alerts the user right away
   const isOfflineSession = Boolean(
     token && (token.startsWith('offline-') || token.startsWith('session-'))
   );
 
-  const authHeaders = useCallback(
-    () => ({
-      'Content-Type': 'application/json',
-      ...(token && !isOfflineSession ? { Authorization: `Bearer ${token}` } : {}),
-    }),
-    [token, isOfflineSession]
-  );
+  // ---------------------------------------------------------------------------
+  // Toast, Language, Navigation & Print Helpers
+  // ---------------------------------------------------------------------------
+  const showToast = useCallback((message, isError = false, action = null) => {
+    setToast({ message, isError, action, id: Date.now() });
+  }, []);
 
-  const getProductMeta = useCallback(
-    (product) => {
-      const pid = product?.productId || String(product?.id || '');
-      const slug = toConsistentProductId(product?.name || '');
-      return itemMeta[pid] || itemMeta[slug] || {};
-    },
-    [itemMeta]
-  );
+  const openReauthModal = useCallback(() => {
+    setReauthUser(username || '');
+    setReauthPass('');
+    setReauthError('');
+    setShowReauthModal(true);
+  }, [username]);
 
-  const getInventoryRecord = useCallback(
-    (product) => {
-      const pid = product?.productId || String(product?.id || '');
-      const slug = toConsistentProductId(product?.name || '');
-      const match = inventoryMap[pid] || inventoryMap[slug] || inventoryMap[String(product?.id || '')];
-      if (match) return match;
-      return { productId: pid, stock: Number(product?.quantity ?? product?.stock ?? 0), inventoryId: null };
-    },
-    [inventoryMap]
-  );
-
-  const loadShopData = useCallback(
-    async (showSpinner = true) => {
-      if (!token) return;
-      if (showSpinner) setLoading(true);
-      try {
-        const [prodRes, invRes] = await Promise.all([
-          fetch(`${API_BASE}/api/products`, { headers: authHeaders() }),
-          fetch(`${API_BASE}/api/inventory`, { headers: authHeaders() }),
-        ]);
-
-        if (prodRes.status === 401 || invRes.status === 401) {
-          showToast(
-            'Unauthorized (401) — please click Sign Out and Sign In again to get a fresh token.',
-            true
-          );
-          return;
-        }
-
-        if (prodRes.ok) {
-          const prodJson = await prodRes.json();
-          const list = Array.isArray(prodJson) ? prodJson : Array.isArray(prodJson?.content) ? prodJson.content : [];
-          setProducts(list);
-        }
-
-        if (invRes.ok) {
-          const invJson = await invRes.json();
-          const invList = Array.isArray(invJson) ? invJson : Array.isArray(invJson?.content) ? invJson.content : [];
-          const map = {};
-          invList.forEach((rec) => {
-            const key = rec.productId || rec.sku || rec.code || String(rec.id || '');
-            const qty = Number(rec.quantity ?? rec.stock ?? rec.availableQuantity ?? 0);
-            if (key) {
-              map[key] = { productId: key, stock: Number.isNaN(qty) ? 0 : qty, inventoryId: rec.id ?? null };
-            }
-          });
-          setInventoryMap(map);
-        }
-      } catch (err) {
-        showToast(
-          `Could not reach backend API (${err?.message || 'offline'}). Retry Refresh when services are UP.`,
-          true
-        );
-      } finally {
-        if (showSpinner) setLoading(false);
+  const navigateToPage = useCallback(
+    (nextPage) => {
+      if (activePage !== 'main' && nextPage === 'main' && cart.length > 0) {
+        setCartPulse(true);
+        window.setTimeout(() => setCartPulse(false), 3600);
       }
+      if (nextPage !== 'edit-item') {
+        setEditingId(null);
+        setEditingProduct(null);
+        setConfirmDeleteId(null);
+      }
+      setActivePage(nextPage);
     },
-    [authHeaders, showToast, token]
+    [activePage, cart.length]
   );
+
+  const changeLanguage = (nextLang) => {
+    setLang(nextLang);
+    safeSetStorageItem(STORAGE_KEYS.LANG, nextLang);
+  };
 
   useEffect(() => {
-    if (token) loadShopData(true);
-  }, [token, loadShopData]);
+    if (!toast) return undefined;
+    const timer = window.setTimeout(() => setToast(null), 4600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
-  const syncInventoryStock = useCallback(
-    async (product, nextStock) => {
-      const safeStock = Math.max(0, Number(nextStock) || 0);
-      const pid = product.productId || String(product.id);
-      const inv = getInventoryRecord(product);
+  // Tag body with print target so Receipt and Low-Stock Supplier List print cleanly
+  useEffect(() => {
+    document.body.setAttribute('data-print', printMode);
+    return () => document.body.removeAttribute('data-print');
+  }, [printMode]);
 
-      try {
-        const res = await fetch(`${API_BASE}/api/inventory/${encodeURIComponent(inv.inventoryId ?? pid)}`, {
-          method: 'PUT',
-          headers: authHeaders(),
-          body: JSON.stringify({ productId: pid, quantity: safeStock }),
-        });
-
-        if (!res.ok) {
-          const postRes = await fetch(`${API_BASE}/api/inventory`, {
-            method: 'POST',
-            headers: authHeaders(),
-            body: JSON.stringify({ productId: pid, quantity: safeStock }),
-          });
-          if (!postRes.ok) throw new Error(`HTTP ${postRes.status}`);
-        }
-      } catch (err) {
-        showToast(`Local stock updated; InventoryService sync warning: ${err?.message || 'error'}`, true);
-      }
-
-      setInventoryMap((prev) => ({
-        ...prev,
-        [pid]: { ...(prev[pid] || {}), productId: pid, stock: safeStock, inventoryId: inv.inventoryId },
-      }));
-    },
-    [authHeaders, getInventoryRecord, showToast]
-  );
-
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setLoginError('');
-    setLoginLoading(true);
-    const trimmedUser = loginUser.trim();
-    const trimmedPass = loginPass;
-
-    if (!trimmedUser || !trimmedPass) {
-      setLoginError('Please enter both username and password.');
-      setLoginLoading(false);
-      return;
+  // Track JWT expiration offline (JwtService issues 30-minute tokens)
+  useEffect(() => {
+    if (!token || isOfflineSession) {
+      setSessionMinsLeft(null);
+      return undefined;
     }
-
-    const tryOfflineCreds = (notMatchedMsg) => {
-      const localCreds = getDefaultLocalCreds();
-      const matchedAdmin =
-        trimmedUser === localCreds.admin.username && trimmedPass === localCreds.admin.password;
-      const matchedEmp =
-        trimmedUser === localCreds.employee.username && trimmedPass === localCreds.employee.password;
-
-      if (matchedAdmin || matchedEmp) {
-        const resolvedRole = matchedAdmin ? 'ADMIN' : 'EMPLOYEE';
-        const fallbackToken = `offline-${resolvedRole}-${Date.now()}`;
-        window.localStorage.setItem(STORAGE_KEYS.TOKEN, fallbackToken);
-        window.localStorage.setItem(STORAGE_KEYS.USER, trimmedUser);
-        window.localStorage.setItem(STORAGE_KEYS.ROLE, resolvedRole);
-        setToken(fallbackToken);
-        setUsername(trimmedUser);
-        setRole(resolvedRole);
-      } else {
-        setLoginError(notMatchedMsg);
+    const updateRemaining = () => {
+      const payload = decodeJwtPayload(token);
+      if (!payload || !payload.exp) {
+        setSessionMinsLeft(null);
+        return;
       }
+      const minsLeft = Math.ceil((payload.exp * 1000 - Date.now()) / 60000);
+      setSessionMinsLeft(minsLeft);
     };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 15000);
+    return () => window.clearInterval(timer);
+  }, [token, isOfflineSession]);
 
-    try {
-      // AuthController expects @RequestParam username & password;
-      // sending form-urlencoded binds cleanly without putting credentials in the URL
-      const formBody = new URLSearchParams({
-        username: trimmedUser,
-        password: trimmedPass,
-      });
-      const res = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: formBody.toString(),
-      });
-
-      if (res.ok) {
-        const rawBody = await res.text();
-        let data = {};
-        try {
-          data = rawBody ? JSON.parse(rawBody) : {};
-        } catch {
-          data = {};
-        }
-        const headerAuth =
-          res.headers.get('Authorization') || res.headers.get('authorization') || '';
-        const rawTrimmed = rawBody.trim().replace(/^"|"$/g, '');
-        const jwt =
-          data.token ||
-          data.accessToken ||
-          data.access_token ||
-          data.jwt ||
-          (headerAuth ? headerAuth.replace(/^Bearer\s+/i, '').trim() : '') ||
-          (rawTrimmed.split('.').length === 3 ? rawTrimmed : '');
-
-        if (!jwt) {
-          setLoginError('AuthService responded OK, but no JWT token was returned.');
-          return;
-        }
-
-        const payload = decodeJwtPayload(jwt);
-        const resolvedRole = String(
-          data.role ||
-            payload?.role ||
-            payload?.roles?.[0] ||
-            (trimmedUser.toLowerCase().includes('emp') ? 'EMPLOYEE' : 'ADMIN')
-        ).toUpperCase();
-
-        window.localStorage.setItem(STORAGE_KEYS.TOKEN, jwt);
-        window.localStorage.setItem(STORAGE_KEYS.USER, trimmedUser);
-        window.localStorage.setItem(STORAGE_KEYS.ROLE, resolvedRole);
-        setToken(jwt);
-        setUsername(trimmedUser);
-        setRole(resolvedRole);
-      } else {
-        // Do not silently fall back to an offline token when AuthService is reachable and rejects login
-        setLoginError(
-          `Login rejected by AuthService (HTTP ${res.status}). Check your username/password.`
-        );
-      }
-    } catch {
-      tryOfflineCreds('Cannot reach AuthService and credentials did not match saved offline login.');
-    } finally {
-      setLoginLoading(false);
-    }
-  };
-
-  const handleSignOut = () => {
-    setShowCameraModal(false);
-    setToken('');
-    setCart([]);
-    window.localStorage.removeItem(STORAGE_KEYS.TOKEN);
-    window.localStorage.removeItem(STORAGE_KEYS.USER);
-    window.localStorage.removeItem(STORAGE_KEYS.ROLE);
-  };
-
-  const selectLoginRole = (picked) => {
-    setLoginRolePick(picked);
-    const localCreds = getDefaultLocalCreds();
-    if (picked === 'admin') {
-      setLoginUser(localCreds.admin.username);
-      setLoginPass(localCreds.admin.password);
-    } else {
-      setLoginUser(localCreds.employee.username);
-      setLoginPass(localCreds.employee.password);
-    }
-  };
-
-  const handleSaveCredentials = (e) => {
-    e.preventDefault();
-    const existing = getDefaultLocalCreds();
-    const updated = {
-      admin: {
-        username: newAdminUser.trim() || existing.admin.username,
-        password: newAdminPass.trim() || existing.admin.password,
-      },
-      employee: {
-        username: newEmpUser.trim() || existing.employee.username,
-        password: newEmpPass.trim() || existing.employee.password,
-      },
-    };
-    safeWriteJson(STORAGE_KEYS.LOCAL_CREDS, updated);
-    setNewAdminPass('');
-    setNewEmpPass('');
-    setShowAdminCredsModal(false);
-    showToast('Updated offline login credentials successfully.');
-  };
-
+  // ---------------------------------------------------------------------------
+  // Web Audio Scan Feedback Beep (100% Offline)
+  // ---------------------------------------------------------------------------
   const playScanBeep = useCallback(
     (kind = 'success') => {
       if (!soundEnabled) return;
@@ -1479,14 +2037,14 @@ function SabinaShopApp() {
         const gain = ctx.createGain();
         osc.connect(gain);
         gain.connect(ctx.destination);
-
         const now = ctx.currentTime;
+
         if (kind === 'error') {
           osc.type = 'sawtooth';
           osc.frequency.setValueAtTime(220, now);
           gain.gain.setValueAtTime(0.08, now);
           osc.start(now);
-          osc.stop(now + 0.18);
+          osc.stop(now + 0.16);
         } else if (kind === 'register') {
           osc.type = 'sine';
           osc.frequency.setValueAtTime(660, now);
@@ -1497,89 +2055,475 @@ function SabinaShopApp() {
         } else {
           osc.type = 'sine';
           osc.frequency.setValueAtTime(880, now);
-          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.setValueAtTime(0.09, now);
           osc.start(now);
           osc.stop(now + 0.09);
         }
-        window.setTimeout(() => ctx.close().catch(() => {}), 300);
+
+        window.setTimeout(() => ctx.close().catch(() => {}), 260);
       } catch {
-        // Ignore blocked audio contexts
+        // Ignore audio permission or device issues
       }
     },
     [soundEnabled]
   );
 
+  // ---------------------------------------------------------------------------
+  // API Headers & Product/Inventory Matching Helpers
+  // ---------------------------------------------------------------------------
+  const authHeaders = useCallback(
+    (includeJson = true) => {
+      const headers = {};
+      if (includeJson) headers['Content-Type'] = 'application/json';
+      if (token && !isOfflineSession) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return headers;
+    },
+    [token, isOfflineSession]
+  );
+
+  const getProductMeta = useCallback(
+    (product) => {
+      if (!product) return {};
+      const byPid = product.productId ? itemMeta[product.productId] : null;
+      const byId = product.id != null ? itemMeta[String(product.id)] : null;
+      const bySlug = itemMeta[toConsistentProductId(product.name)];
+      return byPid || byId || bySlug || {};
+    },
+    [itemMeta]
+  );
+
+  const getCategory = useCallback(
+    (product) => {
+      const meta = getProductMeta(product);
+      if (meta.category === 'Cosmetics' || meta.category === 'Electronics') {
+        return meta.category;
+      }
+      const lower = normalizeName(product?.name);
+      if (/(lipstick|perfume|serum|cream|wig|lotion|mascara|makeup|cosmetic|powder|gloss)/.test(lower)) {
+        return 'Cosmetics';
+      }
+      return 'Electronics';
+    },
+    [getProductMeta]
+  );
+
+  const getInventoryRecord = useCallback(
+    (product) => {
+      if (!product) {
+        return { stock: 0, soldCount: 0, restockedCount: 0, productId: '', inInventory: false };
+      }
+      const pid = product.productId || '';
+      const idStr = product.id != null ? String(product.id) : '';
+      const slug = toConsistentProductId(product.name);
+      const hit =
+        inventoryMap[pid] ||
+        inventoryMap[pid.toLowerCase()] ||
+        inventoryMap[idStr] ||
+        inventoryMap[slug] ||
+        null;
+
+      if (hit) {
+        return hit;
+      }
+
+      return {
+        stock: Math.max(0, Number(product.stock ?? product.quantity ?? 0)),
+        soldCount: 0,
+        restockedCount: 0,
+        productId: pid || slug || idStr,
+        productName: product.name || '',
+        inInventory: false,
+      };
+    },
+    [inventoryMap]
+  );
+
+  // ---------------------------------------------------------------------------
+  // Load Products & Inventory From Backend (Port 8082 Gateway)
+  // ---------------------------------------------------------------------------
+  const loadShopData = useCallback(
+    async (notify = false) => {
+      if (!token || isOfflineSession) return;
+      setLoading(true);
+      try {
+        const [prodRes, invRes] = await Promise.all([
+          fetch(`${API_BASE}/api/products`, { headers: authHeaders(false) }),
+          fetch(`${API_BASE}/api/inventory/all`, { headers: authHeaders(false) }),
+        ]);
+
+        if (prodRes.status === 401 || invRes.status === 401) {
+          showToast(
+            'Unauthorized (401) — session expired. Refresh your login to keep working.',
+            true,
+            { label: t.signInAgain, onClick: openReauthModal }
+          );
+          return;
+        }
+
+        if (!prodRes.ok) {
+          throw new Error(`Products HTTP ${prodRes.status}`);
+        }
+
+        const prodData = await prodRes.json();
+        const productList = Array.isArray(prodData) ? prodData : [];
+        setProducts(productList);
+
+        const nextMap = {};
+        if (invRes.ok) {
+          const invData = await invRes.json();
+          const invList = Array.isArray(invData) ? invData : [];
+          invList.forEach((rec) => {
+            const entry = {
+              stock: Math.max(0, Number(rec.stock ?? rec.quantity ?? 0)),
+              soldCount: Number(rec.soldCount ?? 0),
+              restockedCount: Number(rec.restockedCount ?? 0),
+              productId: rec.productId || '',
+              productName: rec.productName || '',
+              inInventory: true,
+            };
+            if (rec.productId) {
+              nextMap[rec.productId] = entry;
+              nextMap[String(rec.productId).toLowerCase()] = entry;
+            }
+            if (rec.productName) {
+              nextMap[toConsistentProductId(rec.productName)] = entry;
+            }
+          });
+        }
+        setInventoryMap(nextMap);
+
+        if (notify) {
+          showToast(`Synced ${productList.length} items from local MySQL.`);
+        }
+      } catch (err) {
+        showToast(
+          `Could not sync with API Gateway (${API_BASE}): ${err?.message || 'Network error'}`,
+          true
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [authHeaders, isOfflineSession, openReauthModal, showToast, t.signInAgain, token]
+  );
+
+  useEffect(() => {
+    if (token && !isOfflineSession) {
+      loadShopData(false);
+    }
+  }, [token, isOfflineSession, loadShopData]);
+
+  // ---------------------------------------------------------------------------
+  // Exact InventoryController.java Stock Adjustment Calls
+  //   - 'add'      -> POST /api/inventory/add (+qty, increments restockedCount)
+  //   - 'writeoff' -> POST /api/inventory/add (-qty, keeps soldCount clean)
+  //   - 'deduct'   -> POST /api/inventory/deduct (increments soldCount + Kafka)
+  // ---------------------------------------------------------------------------
+  const adjustInventoryStock = useCallback(
+    async (product, operation, rawQty) => {
+      const qty = Math.abs(parseInt(rawQty, 10));
+      if (Number.isNaN(qty) || qty <= 0) return true;
+
+      const inv = getInventoryRecord(product);
+      const pid =
+        inv.productId || product.productId || toConsistentProductId(product.name) || String(product.id);
+      const productName = product.name || pid;
+
+      if (operation === 'add') {
+        const res = await fetch(`${API_BASE}/api/inventory/add`, {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ productId: pid, productName, quantity: qty }),
+        });
+        if (res.status === 401) {
+          throw new Error('Unauthorized (401) — session expired.');
+        }
+        if (!res.ok) {
+          throw new Error(`Inventory add HTTP ${res.status}`);
+        }
+        return true;
+      }
+
+      // Seed missing InventoryItem row from Product.stock before deducting
+      if (!inv.inInventory && inv.stock > 0) {
+        await fetch(`${API_BASE}/api/inventory/add`, {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ productId: pid, productName, quantity: inv.stock }),
+        });
+      }
+
+      if (operation === 'writeoff') {
+        const res = await fetch(`${API_BASE}/api/inventory/add`, {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ productId: pid, productName, quantity: -qty }),
+        });
+        if (res.status === 401) {
+          throw new Error('Unauthorized (401) — session expired.');
+        }
+        if (!res.ok) {
+          throw new Error(`Inventory write-off HTTP ${res.status}`);
+        }
+        return true;
+      }
+
+      // Sale checkout deduction -> calls /api/inventory/deduct (boolean response)
+      const res = await fetch(`${API_BASE}/api/inventory/deduct`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ productId: pid, productName, quantity: qty }),
+      });
+      if (res.status === 401) {
+        throw new Error('Unauthorized (401) — session expired.');
+      }
+      if (!res.ok) {
+        throw new Error(`Inventory deduct HTTP ${res.status}`);
+      }
+      const text = (await res.text()).trim().toLowerCase();
+      if (text === 'false') {
+        throw new Error(`Insufficient stock in InventoryService for "${productName}".`);
+      }
+      return true;
+    },
+    [authHeaders, getInventoryRecord]
+  );
+
+  // ---------------------------------------------------------------------------
+  // Authentication (Form-URLEncoded @RequestParam to /auth/login)
+  // ---------------------------------------------------------------------------
+  const executeAuthLogin = async (userVal, passVal) => {
+    const formBody = new URLSearchParams({
+      username: userVal,
+      password: passVal,
+    });
+    const res = await fetch(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: formBody.toString(),
+    });
+    if (!res.ok) {
+      throw new Error(`Login rejected by AuthService (HTTP ${res.status}). Check your username/password.`);
+    }
+    const rawBody = await res.text();
+    let data = {};
+    try {
+      data = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      data = {};
+    }
+    const headerAuth =
+      res.headers.get('Authorization') || res.headers.get('authorization') || '';
+    const rawTrimmed = rawBody.trim().replace(/^"|"$/g, '');
+    const jwt =
+      data.token ||
+      data.accessToken ||
+      data.access_token ||
+      data.jwt ||
+      (headerAuth ? headerAuth.replace(/^Bearer\s+/i, '').trim() : '') ||
+      (rawTrimmed.split('.').length === 3 ? rawTrimmed : '');
+
+    if (!jwt) {
+      throw new Error('AuthService responded OK, but no JWT token was returned.');
+    }
+
+    const payload = decodeJwtPayload(jwt);
+    const resolvedRole = String(
+      data.role ||
+        payload?.role ||
+        payload?.roles?.[0] ||
+        (userVal.toLowerCase().includes('emp') ? 'EMPLOYEE' : 'ADMIN')
+    ).toUpperCase();
+
+    return { jwt, resolvedRole };
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    const trimmedUser = loginUser.trim();
+    if (!trimmedUser || !loginPass) {
+      setLoginError('Please enter both username and password.');
+      return;
+    }
+
+    setLoginLoading(true);
+    setLoginError('');
+    try {
+      const { jwt, resolvedRole } = await executeAuthLogin(trimmedUser, loginPass);
+      safeSetStorageItem(STORAGE_KEYS.TOKEN, jwt);
+      safeSetStorageItem(STORAGE_KEYS.USER, trimmedUser);
+      safeSetStorageItem(STORAGE_KEYS.ROLE, resolvedRole);
+      setToken(jwt);
+      setUsername(trimmedUser);
+      setRole(resolvedRole);
+      setLoginPass('');
+      setActivePage('main');
+      setMainTab('inventory');
+    } catch (err) {
+      setLoginError(
+        err?.message?.includes('Failed to fetch')
+          ? `Cannot reach AuthService at ${API_BASE}. Make sure Docker containers are running.`
+          : err?.message || 'Unable to sign in.'
+      );
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleReauthSubmit = async (e) => {
+    e.preventDefault();
+    const trimmedUser = reauthUser.trim();
+    if (!trimmedUser || !reauthPass) {
+      setReauthError('Please enter both username and password.');
+      return;
+    }
+    setReauthLoading(true);
+    setReauthError('');
+    try {
+      const { jwt, resolvedRole } = await executeAuthLogin(trimmedUser, reauthPass);
+      safeSetStorageItem(STORAGE_KEYS.TOKEN, jwt);
+      safeSetStorageItem(STORAGE_KEYS.USER, trimmedUser);
+      safeSetStorageItem(STORAGE_KEYS.ROLE, resolvedRole);
+      setToken(jwt);
+      setUsername(trimmedUser);
+      setRole(resolvedRole);
+      setShowReauthModal(false);
+      setReauthPass('');
+      showToast('Session refreshed — your Cash Cart is intact.');
+    } catch (err) {
+      setReauthError(
+        err?.message?.includes('Failed to fetch')
+          ? `Cannot reach AuthService (${API_BASE}). Verify Docker containers are running.`
+          : err?.message || 'Unable to refresh session.'
+      );
+    } finally {
+      setReauthLoading(false);
+    }
+  };
+
+  const handleSignOut = () => {
+    setShowCameraModal(false);
+    setShowReauthModal(false);
+    setShowLowStockModal(false);
+    setShowReceiptModal(false);
+    setShowUserHintsModal(false);
+    setStockModalProduct(null);
+    setActivePage('main');
+    setMainTab('inventory');
+    setEditingId(null);
+    setEditingProduct(null);
+    setConfirmDeleteId(null);
+    setCartPulse(false);
+    setToken('');
+    setCart([]);
+    setProducts([]);
+    setInventoryMap({});
+    safeRemoveStorageItem(STORAGE_KEYS.TOKEN);
+    safeRemoveStorageItem(STORAGE_KEYS.USER);
+    safeRemoveStorageItem(STORAGE_KEYS.ROLE);
+  };
+
+  const handleSaveUserHints = (e) => {
+    e.preventDefault();
+    const nextHints = {
+      adminUsername: hintAdminUser.trim() || 'Fridom',
+      employeeUsername: hintEmpUser.trim() || 'employee',
+    };
+    safeWriteJson(STORAGE_KEYS.LOCAL_USER_HINTS, nextHints);
+    setShowUserHintsModal(false);
+    showToast('Updated login quick-fill username hints.');
+  };
+
+  // ---------------------------------------------------------------------------
+  // Product CRUD (Add, Edit, Delete)
+  // ---------------------------------------------------------------------------
+  const saveMetaMap = (nextMeta) => {
+    setItemMeta(nextMeta);
+    safeWriteJson(STORAGE_KEYS.META, nextMeta);
+  };
+
   const handleAddItem = async (e) => {
     e.preventDefault();
     if (!isAdmin) return;
+
     const trimmedName = newName.trim();
-    const trimmedBarcode = newBarcode.trim();
     const parsedPrice = parseFloat(newPrice);
     const parsedQty = parseInt(newQty, 10);
-    const parsedCost = newCostPrice.trim() !== '' ? parseFloat(newCostPrice) : null;
+    const parsedCost = newCostPrice.trim() === '' ? null : parseFloat(newCostPrice);
+    const trimmedBarcode = newBarcode.trim();
 
-    if (!trimmedName || Number.isNaN(parsedPrice) || parsedPrice < 0) {
-      showToast('Please enter a valid item name and price.', true);
+    if (!trimmedName || Number.isNaN(parsedPrice) || parsedPrice < 0 || Number.isNaN(parsedQty) || parsedQty < 0) {
+      showToast('Please enter a valid item name, price, and starting quantity.', true);
       return;
     }
-    if (Number.isNaN(parsedQty) || parsedQty < 0) {
-      showToast('Please enter a valid starting quantity.', true);
-      return;
-    }
+
     if (trimmedBarcode) {
-      const duplicate = products.find(
+      const dup = products.find(
         (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === normalizeName(trimmedBarcode)
       );
-      if (duplicate) {
+      if (dup) {
         playScanBeep('error');
-        showToast(`Barcode "${trimmedBarcode}" is already registered to "${duplicate.name}".`, true);
+        showToast(`Barcode "${trimmedBarcode}" is already registered to "${dup.name}".`, true);
         return;
       }
     }
 
-    const pid = toConsistentProductId(trimmedName) || `item-${Date.now()}`;
-    let finalPid = pid;
-
     try {
+      // Send `stock` (matches Product.java field name, not `quantity`)
       const prodRes = await fetch(`${API_BASE}/api/products`, {
         method: 'POST',
-        headers: authHeaders(),
+        headers: authHeaders(true),
         body: JSON.stringify({
-          productId: pid,
           name: trimmedName,
-          category: newCategory,
-          description: newCategory,
           price: parsedPrice,
-          quantity: parsedQty,
+          stock: parsedQty,
         }),
       });
 
-      if (prodRes.ok) {
-        const created = await prodRes.json().catch(() => null);
-        if (created?.productId || created?.id) finalPid = created.productId || String(created.id);
-      } else if (prodRes.status === 401) {
-        throw new Error(
-          'HTTP 401 Unauthorized — click Sign Out and Sign In again to refresh your login token.'
-        );
-      } else {
-        throw new Error(`ProductService HTTP ${prodRes.status}`);
+      if (prodRes.status === 401) {
+        showToast('Unauthorized (401) — session expired. Sign in again to save.', true, {
+          label: t.signInAgain,
+          onClick: openReauthModal,
+        });
+        return;
       }
 
-      await fetch(`${API_BASE}/api/inventory`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({ productId: finalPid, quantity: parsedQty }),
-      }).catch(() => {});
+      if (!prodRes.ok) {
+        throw new Error(`Products HTTP ${prodRes.status}`);
+      }
 
-      const updatedMeta = saveItemMetaLocally(finalPid, {
-        costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
-        expiryDate: newCategory === 'Cosmetics' ? newExpiryDate : '',
-        batchCode: newCategory === 'Cosmetics' ? newBatchCode.trim() : '',
-        barcode: trimmedBarcode,
-      });
-      setItemMeta(updatedMeta);
+      const saved = await prodRes.json();
+      const savedPid =
+        saved.productId || toConsistentProductId(saved.name || trimmedName) || String(saved.id);
 
+      let invFailedMsg = '';
+      try {
+        await adjustInventoryStock(
+          { ...saved, productId: savedPid, name: saved.name || trimmedName },
+          'add',
+          parsedQty
+        );
+      } catch (invErr) {
+        invFailedMsg = invErr?.message || 'Inventory sync failed';
+      }
+
+      const updatedMeta = {
+        ...itemMeta,
+        [savedPid]: {
+          category: newCategory,
+          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
+          expiryDate: newCategory === 'Cosmetics' ? newExpiryDate : '',
+          batchCode: newCategory === 'Cosmetics' ? newBatchCode.trim() : '',
+          barcode: trimmedBarcode,
+        },
+      };
+      saveMetaMap(updatedMeta);
+
+      // Reset form fields and return to dashboard
       setNewName('');
+      setNewCategory('Electronics');
       setNewPrice('');
       setNewCostPrice('');
       setNewQty('1');
@@ -1588,7 +2532,17 @@ function SabinaShopApp() {
       setNewBarcode('');
 
       playScanBeep('register');
-      showToast(`Added "${trimmedName}" (${parsedQty} in stock).`);
+      if (invFailedMsg) {
+        showToast(
+          `Saved "${trimmedName}", but inventory stock sync failed: ${invFailedMsg}. Use + Restock in Edit.`,
+          true
+        );
+      } else {
+        showToast(`Added "${trimmedName}" (${parsedQty} in stock).`);
+      }
+
+      setActivePage('main');
+      setMainTab('inventory');
       await loadShopData(false);
     } catch (err) {
       showToast(`Could not add item: ${err?.message || 'Backend error'}`, true);
@@ -1599,6 +2553,7 @@ function SabinaShopApp() {
     const pid = product.productId || String(product.id);
     const meta = getProductMeta(product);
     setEditingId(pid);
+    setEditingProduct(product);
     setEditName(product.name || '');
     setEditCategory(getCategory(product));
     setEditPrice(String(product.price ?? ''));
@@ -1609,55 +2564,73 @@ function SabinaShopApp() {
     setEditBatchCode(meta.batchCode || '');
     setEditBarcode(meta.barcode || product.barcode || '');
     setConfirmDeleteId(null);
+    setActivePage('edit-item');
+    window.setTimeout(() => editNameInputRef.current?.focus(), 60);
   };
 
   const handleSaveEdit = async (product) => {
-    if (!isAdmin) return;
     const pid = product.productId || String(product.id);
     const trimmedName = editName.trim();
-    const trimmedBarcode = editBarcode.trim();
     const parsedPrice = parseFloat(editPrice);
-    const parsedCost = editCostPrice.trim() !== '' ? parseFloat(editCostPrice) : null;
+    const parsedCost = editCostPrice.trim() === '' ? null : parseFloat(editCostPrice);
+    const trimmedBarcode = editBarcode.trim();
 
     if (!trimmedName || Number.isNaN(parsedPrice) || parsedPrice < 0) {
-      showToast('Please enter a valid name and price.', true);
+      showToast('Please enter a valid item name and price.', true);
       return;
     }
 
     if (trimmedBarcode) {
-      const duplicate = products.find((p) => {
+      const dup = products.find((p) => {
         const otherPid = p.productId || String(p.id);
-        return otherPid !== pid && normalizeName(getProductMeta(p).barcode || p.barcode) === normalizeName(trimmedBarcode);
+        return (
+          otherPid !== pid &&
+          normalizeName(getProductMeta(p).barcode || p.barcode) === normalizeName(trimmedBarcode)
+        );
       });
-      if (duplicate) {
+      if (dup) {
         playScanBeep('error');
-        showToast(`Barcode "${trimmedBarcode}" is already registered to "${duplicate.name}".`, true);
+        showToast(`Barcode "${trimmedBarcode}" is already used by "${dup.name}".`, true);
         return;
       }
     }
 
     try {
-      const targetId = product.id ?? pid;
-      await fetch(`${API_BASE}/api/products/${encodeURIComponent(targetId)}`, {
+      const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(pid)}`, {
         method: 'PUT',
-        headers: authHeaders(),
+        headers: authHeaders(true),
         body: JSON.stringify({
-          ...product,
           name: trimmedName,
-          category: editCategory,
-          description: editCategory,
           price: parsedPrice,
         }),
       });
+      if (res.status === 401) {
+        showToast('Unauthorized (401) — session expired. Refresh your login.', true, {
+          label: t.signInAgain,
+          onClick: openReauthModal,
+        });
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`Update HTTP ${res.status}`);
+      }
 
-      const updatedMeta = saveItemMetaLocally(pid, {
-        costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
-        expiryDate: editCategory === 'Cosmetics' ? editExpiryDate : '',
-        batchCode: editCategory === 'Cosmetics' ? editBatchCode.trim() : '',
-        barcode: trimmedBarcode,
-      });
-      setItemMeta(updatedMeta);
+      const updatedMeta = {
+        ...itemMeta,
+        [pid]: {
+          category: editCategory,
+          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
+          expiryDate: editCategory === 'Cosmetics' ? editExpiryDate : '',
+          batchCode: editCategory === 'Cosmetics' ? editBatchCode.trim() : '',
+          barcode: trimmedBarcode,
+        },
+      };
+      saveMetaMap(updatedMeta);
+
       setEditingId(null);
+      setEditingProduct(null);
+      setConfirmDeleteId(null);
+      setActivePage('main');
       showToast(`Saved changes for "${trimmedName}".`);
       await loadShopData(false);
     } catch (err) {
@@ -1666,19 +2639,46 @@ function SabinaShopApp() {
   };
 
   const handleDeleteProduct = async (product) => {
-    if (!isAdmin) return;
     const pid = product.productId || String(product.id);
     if (confirmDeleteId !== pid) {
       setConfirmDeleteId(pid);
       return;
     }
+
     try {
-      const targetId = product.id ?? pid;
-      await fetch(`${API_BASE}/api/products/${encodeURIComponent(targetId)}`, {
+      const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(pid)}`, {
         method: 'DELETE',
-        headers: authHeaders(),
+        headers: authHeaders(false),
       });
+      if (res.status === 401) {
+        showToast('Unauthorized (401) — session expired. Refresh your login.', true, {
+          label: t.signInAgain,
+          onClick: openReauthModal,
+        });
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`Delete HTTP ${res.status}`);
+      }
+
+      // Clean up matching InventoryService row (non-fatal if absent)
+      try {
+        await fetch(`${API_BASE}/api/inventory/${encodeURIComponent(pid)}`, {
+          method: 'DELETE',
+          headers: authHeaders(false),
+        });
+      } catch {
+        // Safe to continue if inventory row did not exist
+      }
+
+      const updatedMeta = { ...itemMeta };
+      delete updatedMeta[pid];
+      saveMetaMap(updatedMeta);
+
       setConfirmDeleteId(null);
+      setEditingId(null);
+      setEditingProduct(null);
+      setActivePage('main');
       setCart((prev) => prev.filter((item) => item.pid !== pid));
       showToast(`Deleted "${product.name}".`);
       await loadShopData(false);
@@ -1687,86 +2687,135 @@ function SabinaShopApp() {
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Restock & Damaged/Expired Write-Off Modal
+  // ---------------------------------------------------------------------------
   const openStockModal = (product, mode) => {
     setStockModalProduct(product);
     setStockModalMode(mode);
-    setStockModalQty(mode === 'writeoff' ? '1' : '10');
+    setStockModalQty(mode === 'restock' ? '10' : '1');
     setStockModalReason('Damaged');
   };
 
   const handleConfirmStockModal = async (e) => {
     e.preventDefault();
-    if (!stockModalProduct || !isAdmin) return;
+    if (!stockModalProduct) return;
+
     const qty = parseInt(stockModalQty, 10);
     if (Number.isNaN(qty) || qty <= 0) {
-      showToast('Please enter a quantity greater than 0.', true);
+      showToast('Enter a quantity greater than 0.', true);
+      return;
+    }
+
+    const currentStock = getInventoryRecord(stockModalProduct).stock;
+    if (stockModalMode === 'writeoff' && qty > currentStock) {
+      showToast(`Cannot write off ${qty}; only ${currentStock} in stock.`, true);
       return;
     }
 
     try {
-      const currentStock = getInventoryRecord(stockModalProduct).stock;
       if (stockModalMode === 'restock') {
-        const nextStock = currentStock + qty;
-        await syncInventoryStock(stockModalProduct, nextStock);
-        showToast(`Restocked +${qty} "${stockModalProduct.name}" (now ${nextStock} in stock).`);
+        await adjustInventoryStock(stockModalProduct, 'add', qty);
+        showToast(`Restocked +${qty} ${stockModalProduct.name}.`);
       } else {
-        if (qty > currentStock) {
-          showToast(`Cannot write off ${qty}; only ${currentStock} in stock.`, true);
-          return;
-        }
-        const nextStock = currentStock - qty;
-        await syncInventoryStock(stockModalProduct, nextStock);
-        const cost = Number(getProductMeta(stockModalProduct).costPrice || 0);
+        await adjustInventoryStock(stockModalProduct, 'writeoff', qty);
+        const unitCost = Number(getProductMeta(stockModalProduct).costPrice || 0);
+        const now = new Date();
         const entry = {
-          id: `wo-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
+          id: `wo-${now.getTime()}`,
+          isoDate: getLocalDateKey(now),
+          timestamp: now.toLocaleString(),
           productName: stockModalProduct.name,
           qty,
           reason: stockModalReason,
-          costLoss: cost * qty,
-          staff: username,
+          costLoss: unitCost * qty,
         };
-        const updated = [entry, ...writeOffLog].slice(0, 200);
-        setWriteOffLog(updated);
-        safeWriteJson(STORAGE_KEYS.WRITEOFFS, updated);
-        showToast(`Write-off saved: -${qty} "${stockModalProduct.name}" (${stockModalReason}). Not counted as a sale.`);
+        const nextLog = [entry, ...writeOffLog].slice(0, 200);
+        setWriteOffLog(nextLog);
+        safeWriteJson(STORAGE_KEYS.WRITEOFFS, nextLog);
+        showToast(`Logged write-off: -${qty} ${stockModalProduct.name} (${stockModalReason}).`);
       }
+
       setStockModalProduct(null);
+      await loadShopData(false);
     } catch (err) {
-      showToast(`Stock update error: ${err?.message || 'error'}`, true);
+      showToast(`Stock update failed: ${err?.message || 'error'}`, true);
     }
   };
 
-  const handleAddToCart = (product) => {
-    const pid = product.productId || String(product.id);
-    const stock = getInventoryRecord(product).stock;
-    const existing = cart.find((i) => i.pid === pid);
-    const currentQty = existing ? existing.quantity : 0;
+  // ---------------------------------------------------------------------------
+  // Cash Cart, Held Carts, Totals & Checkout
+  // ---------------------------------------------------------------------------
+  const handleAddToCart = useCallback(
+    (product, openCartPage = true, fromScanner = false) => {
+      const pid = product.productId || String(product.id);
+      const stock = getInventoryRecord(product).stock;
+      const existing = cart.find((i) => i.pid === pid);
+      const currentQty = existing ? existing.quantity : 0;
 
-    if (stock <= 0 || currentQty >= stock) {
-      showToast(`Only ${stock} in stock for "${product.name}".`, true);
-      return;
-    }
-
-    setCart((prev) => {
-      const found = prev.find((i) => i.pid === pid);
-      if (found) {
-        return prev.map((i) => (i.pid === pid ? { ...i, quantity: i.quantity + 1 } : i));
+      if (stock <= 0 || currentQty >= stock) {
+        if (fromScanner) {
+          playScanBeep('error');
+          setLastScannedInfo({
+            code: getProductMeta(product).barcode || pid,
+            status: 'error',
+            message: `Out of stock (${stock})`,
+          });
+        }
+        showToast(`Only ${stock} in stock for "${product.name}".`, true);
+        return;
       }
-      return [...prev, { pid, product, name: product.name, price: Number(product.price || 0), quantity: 1 }];
-    });
-  };
+
+      const nextUnits = cart.reduce((sum, i) => sum + i.quantity, 0) + 1;
+      setCart((prev) => {
+        const found = prev.find((i) => i.pid === pid);
+        if (found) {
+          return prev.map((i) => (i.pid === pid ? { ...i, quantity: i.quantity + 1 } : i));
+        }
+        return [
+          ...prev,
+          { pid, product, name: product.name, price: Number(product.price || 0), quantity: 1 },
+        ];
+      });
+
+      if (fromScanner) {
+        playScanBeep('success');
+        setLastScannedInfo({
+          code: getProductMeta(product).barcode || pid,
+          status: 'ok',
+          message: `+1 ${product.name}`,
+        });
+        showToast(`Scanned: +1 ${product.name} ($${Number(product.price || 0).toFixed(2)})`);
+      } else if (openCartPage) {
+        setActivePage('cart');
+      } else {
+        showToast(`+1 ${product.name} (${nextUnits} in cart)`, false, {
+          label: t.goToCart,
+          onClick: () => navigateToPage('cart'),
+        });
+      }
+    },
+    [cart, getInventoryRecord, getProductMeta, navigateToPage, playScanBeep, showToast, t.goToCart]
+  );
 
   const handleUpdateCartQty = (pid, delta) => {
-    setCart((prev) =>
-      prev
-        .map((item) => {
-          if (item.pid !== pid) return item;
-          const stock = getInventoryRecord(item.product).stock;
-          return { ...item, quantity: Math.min(stock, item.quantity + delta) };
-        })
-        .filter((item) => item.quantity > 0)
-    );
+    const line = cart.find((i) => i.pid === pid);
+    if (!line) return;
+    const stock = getInventoryRecord(line.product).stock;
+    const nextQty = line.quantity + delta;
+    if (nextQty <= 0) {
+      setCart((prev) => prev.filter((i) => i.pid !== pid));
+      return;
+    }
+    if (nextQty > stock) {
+      showToast(`Only ${stock} in stock for "${line.name}".`, true);
+      return;
+    }
+    setCart((prev) => prev.map((i) => (i.pid === pid ? { ...i, quantity: nextQty } : i)));
+  };
+
+  const handleRemoveCartItem = (pid) => {
+    setCart((prev) => prev.filter((i) => i.pid !== pid));
   };
 
   const handleClearCart = () => {
@@ -1775,135 +2824,216 @@ function SabinaShopApp() {
     setCashReceived('');
   };
 
+  const handleHoldCart = () => {
+    if (cart.length === 0) return;
+    const entry = {
+      id: `hold-${Date.now()}`,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      items: cart.map((line) => ({
+        pid: line.pid,
+        name: line.name,
+        price: line.price,
+        quantity: line.quantity,
+        product: line.product,
+      })),
+      discountType,
+      discountValue,
+    };
+    const updated = [entry, ...heldCarts].slice(0, 10);
+    setHeldCarts(updated);
+    safeWriteJson(STORAGE_KEYS.HELD_CARTS, updated);
+    handleClearCart();
+    setActivePage('main');
+    showToast(t.cartHeldToast);
+  };
+
+  const handleRestoreHeldCart = (heldId) => {
+    const target = heldCarts.find((h) => h.id === heldId);
+    if (!target) return;
+
+    let nextHeld = heldCarts.filter((h) => h.id !== heldId);
+    if (cart.length > 0) {
+      const swapped = {
+        id: `hold-${Date.now()}`,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        items: cart.map((line) => ({
+          pid: line.pid,
+          name: line.name,
+          price: line.price,
+          quantity: line.quantity,
+          product: line.product,
+        })),
+        discountType,
+        discountValue,
+      };
+      nextHeld = [swapped, ...nextHeld].slice(0, 10);
+    }
+
+    const rehydrated = (target.items || []).map((line) => ({
+      ...line,
+      product: products.find((p) => (p.productId || String(p.id)) === line.pid) || line.product,
+    }));
+    setCart(rehydrated);
+    setDiscountType(target.discountType || 'percent');
+    setDiscountValue(target.discountValue || '');
+    setCashReceived('');
+    setHeldCarts(nextHeld);
+    safeWriteJson(STORAGE_KEYS.HELD_CARTS, nextHeld);
+    setActivePage('cart');
+    showToast(t.cartRestoredToast);
+  };
+
+  const handleDiscardHeldCart = (heldId) => {
+    const nextHeld = heldCarts.filter((h) => h.id !== heldId);
+    setHeldCarts(nextHeld);
+    safeWriteJson(STORAGE_KEYS.HELD_CARTS, nextHeld);
+  };
+
   const cartTotals = useMemo(() => {
     const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
     const rawDisc = parseFloat(discountValue);
     let discountAmount = 0;
     if (!Number.isNaN(rawDisc) && rawDisc > 0) {
-      discountAmount = discountType === 'percent' ? subtotal * (Math.min(rawDisc, 100) / 100) : rawDisc;
+      discountAmount =
+        discountType === 'percent' ? subtotal * (Math.min(rawDisc, 100) / 100) : rawDisc;
     }
     discountAmount = Math.min(discountAmount, subtotal);
     const finalTotal = Math.max(0, subtotal - discountAmount);
-    const paidNum = parseFloat(cashReceived);
-    const paid = !Number.isNaN(paidNum) && paidNum > 0 ? paidNum : 0;
-    const changeDue = Math.max(0, paid - finalTotal);
+    const trimmedCash = cashReceived.trim();
+    const paidNum = parseFloat(trimmedCash);
+    const hasTypedCash = trimmedCash !== '' && !Number.isNaN(paidNum);
+    const paid = hasTypedCash ? Math.max(0, paidNum) : 0;
+    const isShort = hasTypedCash && paid < finalTotal;
+    const amountOwed = isShort ? Math.max(0, finalTotal - paid) : 0;
+    const changeDue = hasTypedCash ? Math.max(0, paid - finalTotal) : 0;
     const totalUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
-    return { subtotal, discountAmount, finalTotal, paid, changeDue, totalUnits };
+    return {
+      subtotal,
+      discountAmount,
+      finalTotal,
+      paid,
+      hasTypedCash,
+      isShort,
+      amountOwed,
+      changeDue,
+      totalUnits,
+    };
   }, [cart, discountType, discountValue, cashReceived]);
 
   const handleCompleteCartCheckout = async () => {
     if (cart.length === 0) return;
+    if (cartTotals.isShort) {
+      showToast(`${t.stillOwes}: $${cartTotals.amountOwed.toFixed(2)}`, true);
+      return;
+    }
 
-    const saleItems = [];
     try {
+      const deductedItems = [];
       for (const line of cart) {
-        const currentStock = getInventoryRecord(line.product).stock;
-        const nextStock = Math.max(0, currentStock - line.quantity);
-        await syncInventoryStock(line.product, nextStock);
-
-        fetch(`${API_BASE}/api/orders`, {
-          method: 'POST',
-          headers: authHeaders(),
-          body: JSON.stringify({
-            productId: line.pid,
-            quantity: line.quantity,
-            price: line.price,
-            totalAmount: line.price * line.quantity,
-          }),
-        }).catch(() => {});
-
+        await adjustInventoryStock(line.product, 'deduct', line.quantity);
         const meta = getProductMeta(line.product);
-        saleItems.push({
+        deductedItems.push({
           pid: line.pid,
           name: line.name,
-          category: getCategory(line.product),
           quantity: line.quantity,
           price: line.price,
-          costPrice: Number(meta.costPrice || 0),
+          costPrice:
+            meta.costPrice != null && !Number.isNaN(Number(meta.costPrice))
+              ? Number(meta.costPrice)
+              : null,
+          category: getCategory(line.product),
         });
       }
 
-      const saleRecord = {
-        receiptNo: `S-${String(Date.now()).slice(-6)}`,
-        timestamp: new Date().toISOString(),
-        displayTime: new Date().toLocaleString(),
-        cashier: username || 'Staff',
-        items: saleItems,
+      const now = new Date();
+      const sale = {
+        receiptNo: `S-${now.getTime().toString().slice(-6)}`,
+        timestamp: now.toISOString(),
+        localDate: getLocalDateKey(now),
+        displayTime: now.toLocaleString(),
+        cashier: username,
+        items: deductedItems,
         subtotal: cartTotals.subtotal,
         discount: cartTotals.discountAmount,
-        discountLabel:
-          cartTotals.discountAmount > 0
-            ? discountType === 'percent'
-              ? `${discountValue}%`
-              : `$${Number(discountValue || 0).toFixed(2)}`
-            : '',
         total: cartTotals.finalTotal,
-        cashReceived: cartTotals.paid > 0 ? cartTotals.paid : cartTotals.finalTotal,
-        changeDue: cartTotals.paid > 0 ? cartTotals.changeDue : 0,
+        cashReceived: cartTotals.hasTypedCash ? cartTotals.paid : cartTotals.finalTotal,
+        change: cartTotals.hasTypedCash ? cartTotals.changeDue : 0,
         voided: false,
       };
 
-      const updatedSales = [saleRecord, ...salesHistory].slice(0, 500);
-      setSalesHistory(updatedSales);
-      safeWriteJson(STORAGE_KEYS.SALES, updatedSales);
+      const nextSales = [sale, ...salesHistory].slice(0, 300);
+      setSalesHistory(nextSales);
+      safeWriteJson(STORAGE_KEYS.SALES, nextSales);
 
-      setLastCompletedSale(saleRecord);
-      setShowReceiptModal(true);
       handleClearCart();
-      showToast(`Cash sale ${saleRecord.receiptNo} completed ($${saleRecord.total.toFixed(2)}).`);
+      setActivePage('main');
+      setLastCompletedSale(sale);
+      setPrintMode('receipt');
+      setShowReceiptModal(true);
+      showToast(`Sale ${sale.receiptNo} completed ($${sale.total.toFixed(2)}).`);
+      await loadShopData(false);
     } catch (err) {
-      showToast(`Checkout warning: ${err?.message || 'error'}`, true);
+      showToast(`Checkout failed: ${err?.message || 'Backend error'}`, true);
     }
   };
 
   const handleVoidSale = async (sale) => {
     if (!isAdmin || sale.voided) return;
     try {
-      for (const line of sale.items) {
-        const prod = products.find((p) => (p.productId || String(p.id)) === line.pid);
-        if (prod) {
-          const cur = getInventoryRecord(prod).stock;
-          await syncInventoryStock(prod, cur + line.quantity);
+      for (const si of sale.items || []) {
+        const match = products.find(
+          (p) => (p.productId || String(p.id)) === si.pid || normalizeName(p.name) === normalizeName(si.name)
+        );
+        if (match) {
+          await adjustInventoryStock(match, 'add', si.quantity);
         }
       }
-      const updated = salesHistory.map((s) =>
+
+      const nextSales = salesHistory.map((s) =>
         s.receiptNo === sale.receiptNo ? { ...s, voided: true } : s
       );
-      setSalesHistory(updated);
-      safeWriteJson(STORAGE_KEYS.SALES, updated);
-      showToast(`Receipt ${sale.receiptNo} voided and stock restored.`);
+      setSalesHistory(nextSales);
+      safeWriteJson(STORAGE_KEYS.SALES, nextSales);
+      showToast(`Voided receipt ${sale.receiptNo} and restored stock.`);
+      await loadShopData(false);
     } catch (err) {
       showToast(`Failed to void sale: ${err?.message || 'error'}`, true);
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Barcode Processing (HID Wedge, Manual Entry, & Camera)
+  // ---------------------------------------------------------------------------
   const processScannedBarcode = useCallback(
-    (rawCode, overrideMode = null) => {
+    (rawCode) => {
       const code = String(rawCode || '').trim();
       if (!code) return;
 
-      const normCode = normalizeName(code);
       const matchedProduct = products.find(
-        (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === normCode
+        (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === normalizeName(code)
       );
-      const effectiveMode = isAdmin ? overrideMode || scanMode : 'checkout';
 
-      // REGISTER MODE (Admin): populate Edit row if open, otherwise Add Item form
-      if (effectiveMode === 'register') {
+      // Context-aware mode: auto-register while on Add Item or Edit Item page
+      const isRegisterContext =
+        isAdmin && (activePage === 'add-item' || activePage === 'edit-item' || editingId !== null);
+
+      if (isRegisterContext) {
         if (editingId) {
-          const matchedPid = matchedProduct ? matchedProduct.productId || String(matchedProduct.id) : null;
+          const matchedPid = matchedProduct
+            ? matchedProduct.productId || String(matchedProduct.id)
+            : null;
           const conflict = Boolean(matchedProduct && matchedPid !== editingId);
           setEditBarcode(code);
           playScanBeep(conflict ? 'error' : 'register');
           setLastScannedInfo({
             code,
             status: conflict ? 'error' : 'ok',
-            message: matchedProduct ? `In use by ${matchedProduct.name}` : 'Assigned to edit row',
+            message: conflict ? `In use by ${matchedProduct.name}` : 'Assigned to edit item',
           });
           showToast(
             conflict
               ? `Warning: "${code}" is already used by "${matchedProduct.name}".`
-              : `Barcode "${code}" placed in Edit row — click Save!`,
+              : `Barcode "${code}" placed in Edit Item — click ${t.saveChanges}!`,
             conflict
           );
           return;
@@ -1912,70 +3042,115 @@ function SabinaShopApp() {
         setNewBarcode(code);
         if (matchedProduct) {
           playScanBeep('error');
-          setLastScannedInfo({ code, status: 'error', message: `Exists: ${matchedProduct.name}` });
+          setLastScannedInfo({
+            code,
+            status: 'error',
+            message: `Exists: ${matchedProduct.name}`,
+          });
           showToast(`Barcode "${code}" is already registered to "${matchedProduct.name}".`, true);
-          return;
+        } else {
+          playScanBeep('register');
+          setLastScannedInfo({
+            code,
+            status: 'ok',
+            message: 'Ready to register',
+          });
+          showToast(`Barcode "${code}" captured — enter item details and click ${t.addItemBtn}.`);
+          if (!newName.trim()) {
+            window.setTimeout(() => newNameInputRef.current?.focus(), 40);
+          }
         }
-
-        playScanBeep('register');
-        setLastScannedInfo({ code, status: 'ok', message: 'Ready to register' });
-        showToast(`Barcode "${code}" ready — enter item details and click + Add Item.`);
-        window.setTimeout(() => newNameInputRef.current?.focus(), 40);
         return;
       }
 
-      // CHECKOUT MODE: add +1 straight to Cash Cart
+      // Checkout context: add matched item straight to Cash Cart
       if (!matchedProduct) {
         playScanBeep('error');
         setLastScannedInfo({ code, status: 'error', message: 'Not found' });
         if (isAdmin) {
           setNewBarcode(code);
+          setActivePage('add-item');
           showToast(`Unknown barcode "${code}" — prefilled in Add Item so you can register it!`, true);
-          window.setTimeout(() => newNameInputRef.current?.focus(), 40);
+          window.setTimeout(() => newNameInputRef.current?.focus(), 60);
         } else {
           showToast(`Barcode "${code}" not found. Ask an Admin to register it.`, true);
         }
         return;
       }
 
-      const pid = matchedProduct.productId || String(matchedProduct.id);
-      const stock = getInventoryRecord(matchedProduct).stock;
-      const existingInCart = cart.find((item) => item.pid === pid);
-      const currentQty = existingInCart ? existingInCart.quantity : 0;
-
-      if (stock <= 0 || currentQty >= stock) {
-        playScanBeep('error');
-        setLastScannedInfo({ code, status: 'error', message: `Out of stock (${stock})` });
-        showToast(`Only ${stock} in stock for "${matchedProduct.name}".`, true);
-        return;
-      }
-
-      setCart((prev) => {
-        const match = prev.find((i) => i.pid === pid);
-        if (match) return prev.map((i) => (i.pid === pid ? { ...i, quantity: i.quantity + 1 } : i));
-        return [
-          ...prev,
-          { pid, product: matchedProduct, name: matchedProduct.name, price: Number(matchedProduct.price || 0), quantity: 1 },
-        ];
-      });
-
-      playScanBeep('success');
-      setLastScannedInfo({ code, status: 'ok', message: `+1 ${matchedProduct.name}` });
-      showToast(`Scanned: +1 ${matchedProduct.name} ($${Number(matchedProduct.price || 0).toFixed(2)})`);
+      handleAddToCart(matchedProduct, false, true);
     },
-    [cart, editingId, getInventoryRecord, getProductMeta, isAdmin, playScanBeep, products, scanMode, showToast]
+    [
+      activePage,
+      editingId,
+      getProductMeta,
+      handleAddToCart,
+      isAdmin,
+      newName,
+      playScanBeep,
+      products,
+      showToast,
+      t.addItemBtn,
+      t.saveChanges,
+    ]
   );
 
   useEffect(() => {
     processScannedBarcodeRef.current = processScannedBarcode;
   }, [processScannedBarcode]);
 
-  // Global USB / Bluetooth HID scanner listener (rapid keystrokes + Enter/Tab)
+  const handleManualBarcodeSubmit = (e) => {
+    e.preventDefault();
+    const code = manualBarcode.trim();
+    if (!code) return;
+    setManualBarcode('');
+    processScannedBarcode(code);
+  };
+
+  // Global USB / Bluetooth HID scanner listener + Esc & / shortcuts
   useEffect(() => {
     if (!token) return undefined;
 
     const handleGlobalKeyDown = (e) => {
-      if (showAdminCredsModal || stockModalProduct || showCameraModal || showReceiptModal || showLowStockModal) {
+      if (e.key === 'Escape') {
+        if (showReauthModal) {
+          setShowReauthModal(false);
+          return;
+        }
+        if (showCameraModal) {
+          setShowCameraModal(false);
+          return;
+        }
+        if (stockModalProduct) {
+          setStockModalProduct(null);
+          return;
+        }
+        if (showReceiptModal) {
+          setShowReceiptModal(false);
+          return;
+        }
+        if (showLowStockModal) {
+          setShowLowStockModal(false);
+          return;
+        }
+        if (showUserHintsModal) {
+          setShowUserHintsModal(false);
+          return;
+        }
+        if (activePage !== 'main') {
+          navigateToPage('main');
+        }
+        return;
+      }
+
+      if (
+        showReauthModal ||
+        showUserHintsModal ||
+        stockModalProduct ||
+        showCameraModal ||
+        showReceiptModal ||
+        showLowStockModal
+      ) {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1989,6 +3164,15 @@ function SabinaShopApp() {
 
       const now = Date.now();
       const buf = scanBufferRef.current;
+
+      // Shortcut: '/' focuses the inventory search box
+      if (e.key === '/' && now - buf.lastTime > 120) {
+        e.preventDefault();
+        navigateToPage('main');
+        setMainTab('inventory');
+        window.setTimeout(() => searchInputRef.current?.focus(), 40);
+        return;
+      }
 
       if (e.key === 'Enter' || e.key === 'Tab') {
         if (buf.code.length >= 3 && now - buf.lastTime <= 120) {
@@ -2010,60 +3194,66 @@ function SabinaShopApp() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [token, showAdminCredsModal, stockModalProduct, showCameraModal, showReceiptModal, showLowStockModal]);
+  }, [
+    token,
+    activePage,
+    navigateToPage,
+    showReauthModal,
+    showUserHintsModal,
+    stockModalProduct,
+    showCameraModal,
+    showReceiptModal,
+    showLowStockModal,
+  ]);
 
-  // Offline Camera Scanner (browser-native BarcodeDetector API)
+  // Camera BarcodeDetector lifecycle (stops stream cleanly on close)
   useEffect(() => {
     if (!showCameraModal) return undefined;
 
     let cancelled = false;
-    let localStream = null;
+    let stream = null;
     let rafId = null;
-    let lastCheckMs = 0;
+    let lastCode = '';
+    let lastAt = 0;
 
     const startCamera = async () => {
       setCameraError('');
-      if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (typeof window.BarcodeDetector !== 'function') {
         setCameraError(t.cameraUnsupported);
         return;
       }
-
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(t.cameraUnsupported);
+        return;
+      }
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
+        const detector = new window.BarcodeDetector({ formats: BARCODE_FORMATS });
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
           audio: false,
         });
         if (cancelled) {
-          localStream.getTracks().forEach((track) => track.stop());
+          stream.getTracks().forEach((track) => track.stop());
           return;
         }
+        const video = cameraVideoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
 
-        const videoEl = cameraVideoRef.current;
-        if (videoEl) {
-          videoEl.srcObject = localStream;
-          await videoEl.play();
-        }
-
-        let detector;
-        try {
-          detector = new window.BarcodeDetector({
-            formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'],
-          });
-        } catch {
-          detector = new window.BarcodeDetector();
-        }
-
-        const scanFrame = async (timestamp) => {
+        const scanFrame = async () => {
           if (cancelled) return;
-          if (videoEl && videoEl.readyState >= 2 && timestamp - lastCheckMs > 180) {
-            lastCheckMs = timestamp;
+          if (video.readyState >= 2) {
             try {
-              const found = await detector.detect(videoEl);
+              const found = await detector.detect(video);
               if (found && found.length > 0 && found[0].rawValue) {
-                const value = found[0].rawValue.trim();
-                if (value) {
-                  processScannedBarcodeRef.current?.(value);
+                const value = String(found[0].rawValue).trim();
+                const now = Date.now();
+                if (value && (value !== lastCode || now - lastAt > 1400)) {
+                  lastCode = value;
+                  lastAt = now;
                   setShowCameraModal(false);
+                  processScannedBarcodeRef.current?.(value);
                   return;
                 }
               }
@@ -2073,12 +3263,9 @@ function SabinaShopApp() {
           }
           rafId = window.requestAnimationFrame(scanFrame);
         };
-
         rafId = window.requestAnimationFrame(scanFrame);
       } catch (err) {
-        setCameraError(
-          `Could not open camera (${err?.message || 'permission denied'}). Use a USB/Bluetooth scanner or manual entry.`
-        );
+        setCameraError(`Could not open camera: ${err?.message || 'Permission denied'}`);
       }
     };
 
@@ -2086,22 +3273,31 @@ function SabinaShopApp() {
 
     return () => {
       cancelled = true;
-      if (rafId != null) window.cancelAnimationFrame(rafId);
-      if (localStream) localStream.getTracks().forEach((track) => track.stop());
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (stream) stream.getTracks().forEach((track) => track.stop());
     };
   }, [showCameraModal, t.cameraUnsupported]);
 
-  const handleManualBarcodeSubmit = (e) => {
-    e.preventDefault();
-    const code = manualBarcode.trim();
-    if (!code) return;
-    processScannedBarcode(code);
-    setManualBarcode('');
-    scanInputRef.current?.focus();
-  };
+  // ---------------------------------------------------------------------------
+  // Memoized Counts, Filtering, Sorting & Profit Report Calculations
+  // ---------------------------------------------------------------------------
+  const categoryCounts = useMemo(() => {
+    let electronics = 0;
+    let cosmetics = 0;
+    let lowStock = 0;
+    let expiring = 0;
+    products.forEach((p) => {
+      if (getCategory(p) === 'Cosmetics') cosmetics += 1;
+      else electronics += 1;
+      if (getInventoryRecord(p).stock <= 3) lowStock += 1;
+      const st = getExpiryStatus(getProductMeta(p).expiryDate).status;
+      if (st === 'soon' || st === 'expired') expiring += 1;
+    });
+    return { all: products.length, electronics, cosmetics, lowStock, expiring };
+  }, [products, getCategory, getInventoryRecord, getProductMeta]);
 
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    const base = products.filter((p) => {
       const cat = getCategory(p);
       const stock = getInventoryRecord(p).stock;
       const meta = getProductMeta(p);
@@ -2110,58 +3306,192 @@ function SabinaShopApp() {
       if (activeCategory === 'Electronics' && cat !== 'Electronics') return false;
       if (activeCategory === 'Cosmetics' && cat !== 'Cosmetics') return false;
       if (activeCategory === 'LowStock' && stock > 3) return false;
-      if (activeCategory === 'Expiring' && expiry.status !== 'soon' && expiry.status !== 'expired') return false;
+      if (activeCategory === 'Expiring' && expiry.status !== 'soon' && expiry.status !== 'expired') {
+        return false;
+      }
 
       if (searchTerm.trim()) {
         const q = normalizeName(searchTerm);
         const batch = normalizeName(meta.batchCode);
         const barcode = normalizeName(meta.barcode || p.barcode);
-        if (!normalizeName(p.name).includes(q) && !batch.includes(q) && !barcode.includes(q)) return false;
+        if (!normalizeName(p.name).includes(q) && !batch.includes(q) && !barcode.includes(q)) {
+          return false;
+        }
       }
       return true;
     });
-  }, [products, activeCategory, searchTerm, getInventoryRecord, getProductMeta]);
+
+    return [...base].sort((a, b) => {
+      if (sortBy === 'stock-asc') {
+        const diff = getInventoryRecord(a).stock - getInventoryRecord(b).stock;
+        return diff !== 0 ? diff : String(a.name || '').localeCompare(String(b.name || ''));
+      }
+      if (sortBy === 'price-desc') {
+        const diff = Number(b.price || 0) - Number(a.price || 0);
+        return diff !== 0 ? diff : String(a.name || '').localeCompare(String(b.name || ''));
+      }
+      if (sortBy === 'expiry-asc') {
+        const ea = getProductMeta(a).expiryDate || '9999-12-31';
+        const eb = getProductMeta(b).expiryDate || '9999-12-31';
+        const diff = ea.localeCompare(eb);
+        return diff !== 0 ? diff : String(a.name || '').localeCompare(String(b.name || ''));
+      }
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }, [products, activeCategory, searchTerm, sortBy, getCategory, getInventoryRecord, getProductMeta]);
 
   const dashboardStats = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const todaysSales = salesHistory.filter(
-      (s) => !s.voided && String(s.timestamp || '').startsWith(todayStr)
-    );
+    const todayKey = getLocalDateKey();
+    const todaysSales = salesHistory.filter((s) => {
+      if (s.voided) return false;
+      if (s.localDate) return s.localDate === todayKey;
+      return String(s.timestamp || '').startsWith(todayKey);
+    });
     const cashTotal = todaysSales.reduce((sum, s) => sum + Number(s.total || 0), 0);
-    const profitTotal = todaysSales.reduce((sum, s) => {
-      const cogs = (s.items || []).reduce(
-        (cs, i) => cs + Number(i.costPrice || 0) * Number(i.quantity || 0),
-        0
-      );
-      return sum + (Number(s.total || 0) - cogs);
-    }, 0);
     const lowStockItems = products.filter((p) => getInventoryRecord(p).stock <= 3);
     const expiryAlertCount = products.filter((p) => {
       const st = getExpiryStatus(getProductMeta(p).expiryDate).status;
       return st === 'soon' || st === 'expired';
     }).length;
-    return { cashTotal, profitTotal, lowStockItems, expiryAlertCount };
+    return { cashTotal, lowStockItems, expiryAlertCount };
   }, [salesHistory, products, getInventoryRecord, getProductMeta]);
+
+  const profitReport = useMemo(() => {
+    const todayKey = getLocalDateKey();
+    const scopedSales = salesHistory.filter((s) => {
+      if (s.voided) return false;
+      if (profitScope === 'today') {
+        if (s.localDate) return s.localDate === todayKey;
+        return String(s.timestamp || '').startsWith(todayKey);
+      }
+      return true;
+    });
+
+    const rows = scopedSales.map((s) => {
+      let cogs = 0;
+      let missingCost = false;
+      (s.items || []).forEach((line) => {
+        let unitCost = line.costPrice;
+        if (unitCost == null || Number.isNaN(Number(unitCost))) {
+          const match = products.find(
+            (p) => (p.productId || String(p.id)) === line.pid || normalizeName(p.name) === normalizeName(line.name)
+          );
+          const fallbackCost = match ? getProductMeta(match).costPrice : null;
+          unitCost = fallbackCost != null && !Number.isNaN(Number(fallbackCost)) ? Number(fallbackCost) : null;
+        }
+        if (unitCost == null) {
+          missingCost = true;
+        } else {
+          cogs += Number(unitCost) * Number(line.quantity || 0);
+        }
+      });
+      const revenue = Number(s.total || 0);
+      return {
+        receiptNo: s.receiptNo,
+        displayTime: s.displayTime,
+        itemsLabel: (s.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', '),
+        revenue,
+        cogs,
+        profit: revenue - cogs,
+        missingCost,
+      };
+    });
+
+    const revenue = rows.reduce((sum, r) => sum + r.revenue, 0);
+    const cogs = rows.reduce((sum, r) => sum + r.cogs, 0);
+    const netProfit = revenue - cogs;
+    const marginPct = revenue > 0 ? (netProfit / revenue) * 100 : 0;
+
+    const scopedWriteOffs = writeOffLog.filter((w) => {
+      if (profitScope === 'today') {
+        if (w.isoDate) return w.isoDate === todayKey;
+        return String(w.timestamp || '').includes(todayKey);
+      }
+      return true;
+    });
+    const writeOffLoss = scopedWriteOffs.reduce((sum, w) => sum + Number(w.costLoss || 0), 0);
+
+    return { rows, revenue, cogs, netProfit, marginPct, writeOffLoss };
+  }, [salesHistory, writeOffLog, profitScope, products, getProductMeta]);
+
+  // ---------------------------------------------------------------------------
+  // Print & Copy Helpers
+  // ---------------------------------------------------------------------------
+  const handleCopyLowStock = async () => {
+    const lines = [
+      `${t.shopTitle} — ${t.lowStockList} (${new Date().toLocaleDateString()})`,
+      '----------------------------------------',
+    ];
+    let totalEst = 0;
+    dashboardStats.lowStockItems.forEach((p) => {
+      const cur = getInventoryRecord(p).stock;
+      const buyQty = Math.max(5 - cur, 5);
+      const cost = Number(getProductMeta(p).costPrice || 0);
+      const est = cost * buyQty;
+      totalEst += est;
+      lines.push(
+        `${p.name} | ${t.colInStock}: ${cur} | ${t.colBuyQty}: ${buyQty}${cost > 0 ? ` | $${est.toFixed(2)}` : ''}`
+      );
+    });
+    if (totalEst > 0) {
+      lines.push('----------------------------------------');
+      lines.push(`${t.colEstCost}: $${totalEst.toFixed(2)}`);
+    }
+    const ok = await copyTextSafely(lines.join('\n'));
+    showToast(ok ? t.listCopiedToast : 'Could not copy automatically — use Print List.', !ok);
+  };
+
+  const triggerPrintReceipt = () => {
+    setPrintMode('receipt');
+    window.setTimeout(() => window.print(), 60);
+  };
+
+  const triggerPrintLowStock = () => {
+    setPrintMode('lowstock');
+    window.setTimeout(() => window.print(), 60);
+  };
+
+  const renderProfitPreview = (priceStr, costStr) => {
+    const stats = getUnitProfitStats(priceStr, costStr);
+    if (!stats) {
+      return <div className="profit-preview profit-preview--neutral">{t.costBlankHint}</div>;
+    }
+    const sign = stats.profit >= 0 ? '+' : '-';
+    return (
+      <div className={`profit-preview ${stats.isLoss ? 'profit-preview--loss' : ''}`}>
+        {stats.isLoss ? t.lossPerUnit : t.profitPerUnit}: {sign}$
+        {Math.abs(stats.profit).toFixed(2)} ({stats.margin.toFixed(1)}% {t.marginWord})
+      </div>
+    );
+  };
 
   const renderReceiptBody = (sale) => {
     const hasElectronics = (sale.items || []).some((i) => i.category === 'Electronics');
     const hasCosmetics = (sale.items || []).some((i) => i.category === 'Cosmetics');
     return (
       <div className="receipt-box">
-        <div style={{ textAlign: 'center' }}>
-          <strong style={{ fontSize: 15 }}>SABINA SHOP</strong>
+        <div className="receipt-center">
+          <strong style={{ fontSize: 15 }}>{t.shopTitle.toUpperCase()}</strong>
           <br />
           <span>{t.brandPill}</span>
           <br />
-          <span>{sale.receiptNo} | {sale.displayTime}</span>
+          <span>
+            {t.receipt}: {sale.receiptNo}
+          </span>
           <br />
-          <span>{t.staff}: {sale.cashier}</span>
+          <span>{sale.displayTime}</span>
+          <br />
+          <span>
+            {t.staff}: {sale.cashier}
+          </span>
         </div>
         <div className="receipt-divider" />
-        {(sale.items || []).map((item, idx) => (
-          <div className="receipt-line" key={`${item.pid}-${idx}`}>
-            <span>{item.quantity}x {item.name}</span>
-            <span>${(item.quantity * item.price).toFixed(2)}</span>
+        {(sale.items || []).map((i, idx) => (
+          <div className="receipt-line" key={`${i.pid || i.name}-${idx}`}>
+            <span>
+              {i.quantity}x {i.name}
+            </span>
+            <span>${(Number(i.price || 0) * Number(i.quantity || 0)).toFixed(2)}</span>
           </div>
         ))}
         <div className="receipt-divider" />
@@ -2171,7 +3501,7 @@ function SabinaShopApp() {
         </div>
         {Number(sale.discount || 0) > 0 && (
           <div className="receipt-line">
-            <span>{t.discount} {sale.discountLabel ? `(${sale.discountLabel})` : ''}</span>
+            <span>{t.discount}</span>
             <span>-${Number(sale.discount).toFixed(2)}</span>
           </div>
         )}
@@ -2180,32 +3510,36 @@ function SabinaShopApp() {
           <strong>${Number(sale.total || 0).toFixed(2)}</strong>
         </div>
         <div className="receipt-line">
-          <span>Cash Received</span>
+          <span>{t.cashReceived}</span>
           <span>${Number(sale.cashReceived || 0).toFixed(2)}</span>
         </div>
         <div className="receipt-line">
           <span>{t.changeDue}</span>
-          <span>${Number(sale.changeDue || 0).toFixed(2)}</span>
+          <span>${Number(sale.change || 0).toFixed(2)}</span>
         </div>
         <div className="receipt-divider" />
-        <div style={{ textAlign: 'center', fontSize: 11, color: '#475569' }}>
-          {hasElectronics && (<>{t.receiptElectronicsNote}<br /></>)}
-          {hasCosmetics && (<>{t.receiptCosmeticsNote}<br /></>)}
-          Thank you for shopping at Sabina Shop!
+        <div className="receipt-note">
+          {hasElectronics && (
+            <div>{t.receiptElectronicsNote}</div>
+          )}
+          {hasCosmetics && (
+            <div>{t.receiptCosmeticsNote}</div>
+          )}
+          <div style={{ marginTop: 4 }}>Thank you for shopping at {t.shopTitle}!</div>
         </div>
       </div>
     );
   };
 
   // ===========================================================================
-  // RENDER: LOGIN SCREEN
+  // RENDER: LOGIN SCREEN (When Signed Out)
   // ===========================================================================
   if (!token) {
     return (
       <>
         <style>{APP_STYLES}</style>
         <div className="login-page">
-          <LoginBackgroundArt />
+          <SplitElectronicsCosmeticsBg />
           <div className="login-bg-overlay" />
 
           <form className="login-card" onSubmit={handleLogin}>
@@ -2235,43 +3569,64 @@ function SabinaShopApp() {
             <div className="filter-group">
               <button
                 type="button"
-                className={`btn-filter ${loginRolePick === 'admin' ? 'active' : ''}`}
-                onClick={() => selectLoginRole('admin')}
+                className={`btn-filter ${loginRoleTab === 'admin' ? 'active' : ''}`}
+                onClick={() => {
+                  setLoginRoleTab('admin');
+                  setLoginUser(getLocalUserHints().adminUsername || 'Fridom');
+                  setLoginError('');
+                }}
               >
                 {t.admin}
               </button>
               <button
                 type="button"
-                className={`btn-filter ${loginRolePick === 'employee' ? 'active' : ''}`}
-                onClick={() => selectLoginRole('employee')}
+                className={`btn-filter ${loginRoleTab === 'employee' ? 'active' : ''}`}
+                onClick={() => {
+                  setLoginRoleTab('employee');
+                  setLoginUser(getLocalUserHints().employeeUsername || 'employee');
+                  setLoginError('');
+                }}
               >
                 {t.employee}
               </button>
             </div>
 
-            {loginError && <div className="error-banner">{loginError}</div>}
+            {loginError && <div className="error-banner" style={{ marginBottom: 0 }}>{loginError}</div>}
 
-            <label className="field-label" htmlFor="login-username">{t.username}</label>
+            <label className="field-label" htmlFor="login-username">
+              {t.username}
+            </label>
             <input
               id="login-username"
               className="input input-full"
               type="text"
+              autoComplete="username"
               value={loginUser}
               onChange={(e) => setLoginUser(e.target.value)}
               required
             />
 
-            <label className="field-label" htmlFor="login-password">{t.password}</label>
+            <label className="field-label" htmlFor="login-password">
+              {t.password}
+            </label>
             <input
               id="login-password"
               className="input input-full"
               type="password"
+              autoComplete="current-password"
+              placeholder="Enter password"
               value={loginPass}
               onChange={(e) => setLoginPass(e.target.value)}
+              autoFocus
               required
             />
 
-            <button type="submit" className="btn btn-primary btn-full" disabled={loginLoading}>
+            <button
+              type="submit"
+              className="btn btn-primary btn-full"
+              style={{ marginTop: 6 }}
+              disabled={loginLoading}
+            >
               {loginLoading ? t.signingIn : t.signIn}
             </button>
 
@@ -2287,21 +3642,38 @@ function SabinaShopApp() {
   }
 
   // ===========================================================================
-  // RENDER: MAIN SHOP DASHBOARD
+  // RENDER: MAIN SHOP DASHBOARD & DEDICATED SUBPAGES
   // ===========================================================================
+  const activeEditProduct =
+    activePage === 'edit-item'
+      ? products.find((p) => (p.productId || String(p.id)) === editingId) || editingProduct
+      : null;
+
   return (
     <>
       <style>{APP_STYLES}</style>
       <div className="shop-page">
         <div className="shop-container">
+          {/* Header: strictly account & utility controls (no duplicate Add/Cart buttons) */}
           <header className="shop-header">
             <div>
               <h1 className="shop-title">{t.shopTitle}</h1>
               <p className="shop-subtitle">
-                Signed in as <strong>{username}</strong> ({isAdmin ? t.admin : t.employee})
+                {t.staff}: <strong>{username}</strong> ({isAdmin ? t.admin : t.employee})
               </p>
             </div>
             <div className="header-actions">
+              {sessionMinsLeft !== null && sessionMinsLeft <= 5 && (
+                <button
+                  type="button"
+                  className={`session-pill ${sessionMinsLeft <= 0 ? 'session-pill--expired' : ''}`}
+                  onClick={openReauthModal}
+                >
+                  {sessionMinsLeft <= 0
+                    ? t.sessionExpired
+                    : `${t.sessionExpiresIn} ${sessionMinsLeft} ${t.minUnit}`}
+                </button>
+              )}
               <div className="lang-toggle">
                 <button
                   type="button"
@@ -2330,10 +3702,10 @@ function SabinaShopApp() {
                   type="button"
                   className="btn btn-sm btn-secondary"
                   onClick={() => {
-                    const creds = getDefaultLocalCreds();
-                    setNewAdminUser(creds.admin.username);
-                    setNewEmpUser(creds.employee.username);
-                    setShowAdminCredsModal(true);
+                    const hints = getLocalUserHints();
+                    setHintAdminUser(hints.adminUsername);
+                    setHintEmpUser(hints.employeeUsername);
+                    setShowUserHintsModal(true);
                   }}
                 >
                   {t.changeLogin}
@@ -2353,609 +3725,900 @@ function SabinaShopApp() {
             </div>
           </header>
 
-          {/* Summary KPI Grid */}
-          <div className="summary-grid">
-            <div className="summary-card">
-              <span className="summary-label">{t.todaysCash}</span>
-              <strong className="summary-value">${dashboardStats.cashTotal.toFixed(2)}</strong>
-            </div>
-            {isAdmin && (
-              <div className="summary-card">
-                <span className="summary-label">{t.todaysProfit}</span>
-                <strong className="summary-value stock-ok">${dashboardStats.profitTotal.toFixed(2)}</strong>
-              </div>
+          {/* Sticky Prominent Top Action Bar */}
+          <div className="top-action-bar">
+            {activePage !== 'main' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-top-action"
+                onClick={() => navigateToPage('main')}
+              >
+                {t.backToShop}
+              </button>
             )}
-            <div className="summary-card">
-              <span className="summary-label">{t.totalItems}</span>
-              <strong className="summary-value">{products.length}</strong>
-            </div>
-            <div className="summary-card summary-card--clickable" onClick={() => setShowLowStockModal(true)}>
-              <span className="summary-label">{t.lowStockLabel}</span>
-              <strong className="summary-value stock-low">{dashboardStats.lowStockItems.length}</strong>
-            </div>
-            <div className="summary-card summary-card--clickable" onClick={() => setActiveCategory('Expiring')}>
-              <span className="summary-label">{t.expiryAlerts}</span>
-              <strong className={`summary-value ${dashboardStats.expiryAlertCount > 0 ? 'stock-out' : 'stock-ok'}`}>
-                {dashboardStats.expiryAlertCount}
-              </strong>
-            </div>
+            {isAdmin && activePage !== 'add-item' && (
+              <button
+                type="button"
+                className="btn btn-primary btn-top-action"
+                onClick={() => {
+                  navigateToPage('add-item');
+                  window.setTimeout(() => newNameInputRef.current?.focus(), 60);
+                }}
+              >
+                {t.addItemBtn}
+              </button>
+            )}
+            {activePage !== 'cart' && (
+              <button
+                type="button"
+                className={`btn btn-success btn-top-action ${cartPulse ? 'btn-cart-pulse' : ''}`}
+                onClick={() => navigateToPage('cart')}
+              >
+                {t.addToCartTop} ({cartTotals.totalUnits})
+              </button>
+            )}
+            {heldCarts.length > 0 && activePage !== 'cart' && (
+              <button
+                type="button"
+                className="btn btn-warning btn-top-action"
+                onClick={() => handleRestoreHeldCart(heldCarts[0].id)}
+              >
+                {t.heldCarts} ({heldCarts.length})
+              </button>
+            )}
           </div>
 
-          {/* Add Item Form (Admin Only) */}
-          {isAdmin && (
-            <form className="add-form add-form-wrap" onSubmit={handleAddItem}>
-              <input
-                ref={newNameInputRef}
-                className="input input-name"
-                type="text"
-                placeholder={t.itemNamePlaceholder}
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                required
-              />
-              <select className="select" value={newCategory} onChange={(e) => setNewCategory(e.target.value)}>
-                <option value="Electronics">{t.electronics}</option>
-                <option value="Cosmetics">{t.cosmetics}</option>
-              </select>
-              <input
-                className="input input-small"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder={t.pricePlaceholder}
-                value={newPrice}
-                onChange={(e) => setNewPrice(e.target.value)}
-                required
-              />
-              <input
-                className="input input-small"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder={t.costPlaceholder}
-                value={newCostPrice}
-                onChange={(e) => setNewCostPrice(e.target.value)}
-              />
-              <input
-                className="input input-small"
-                type="number"
-                min="0"
-                placeholder={t.qtyPlaceholder}
-                value={newQty}
-                onChange={(e) => setNewQty(e.target.value)}
-                required
-              />
-              {newCategory === 'Cosmetics' && (
-                <>
-                  <input
-                    className="input input-expiry"
-                    type="date"
-                    title={t.expiryAlerts}
-                    value={newExpiryDate}
-                    onChange={(e) => setNewExpiryDate(e.target.value)}
-                  />
-                  <input
-                    className="input input-small"
-                    type="text"
-                    placeholder={t.batchPlaceholder}
-                    title={t.batchPlaceholder}
-                    value={newBatchCode}
-                    onChange={(e) => setNewBatchCode(e.target.value)}
-                  />
-                </>
-              )}
-              <input
-                ref={newBarcodeInputRef}
-                data-barcode-field="true"
-                className="input input-barcode"
-                type="text"
-                placeholder={t.barcodePlaceholder}
-                title={t.barcodePlaceholder}
-                value={newBarcode}
-                onChange={(e) => setNewBarcode(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const scanned = e.currentTarget.value.trim();
-                    if (scanned) {
-                      setNewBarcode(scanned);
-                      playScanBeep('register');
-                      showToast(`Barcode "${scanned}" captured for new item.`);
-                      if (!newName.trim()) newNameInputRef.current?.focus();
-                    }
-                  }
-                }}
-              />
-              <button type="submit" className="btn btn-primary">{t.addItemBtn}</button>
-            </form>
+          {/* 30-Minute JWT Session Timeout Warning Banner */}
+          {sessionMinsLeft !== null && sessionMinsLeft <= 5 && (
+            <div
+              className={`session-banner ${sessionMinsLeft <= 0 ? 'session-banner--expired' : ''}`}
+            >
+              <span>
+                {sessionMinsLeft <= 0
+                  ? `${t.sessionExpired} — ${t.reauthSubtitle}`
+                  : `${t.sessionExpiresIn} ${sessionMinsLeft} ${t.minUnit}. ${t.reauthSubtitle}`}
+              </span>
+              <button type="button" className="btn btn-sm btn-primary" onClick={openReauthModal}>
+                {t.signInAgain}
+              </button>
+            </div>
           )}
 
-          {/* Barcode Scanner Bar */}
-          <section className="scanner-bar" aria-label="Barcode scanner controls">
-            <div className="scanner-status">
-              <span className="scanner-dot" />
-              <span>{t.scannerReady}</span>
-              {lastScannedInfo && (
-                <span className={`scanner-last ${lastScannedInfo.status === 'error' ? 'scanner-last--error' : 'scanner-last--ok'}`}>
-                  {lastScannedInfo.code} · {lastScannedInfo.message}
-                </span>
+          {isOfflineSession && <div className="error-banner">{t.offlineBanner}</div>}
+
+          {toast && (
+            <div
+              className={`${toast.isError ? 'error-banner' : 'toast'} toast-with-action`}
+              role="status"
+            >
+              <span>{toast.message}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    const fn = toast.action.onClick;
+                    setToast(null);
+                    fn();
+                  }}
+                >
+                  {toast.action.label}
+                </button>
               )}
             </div>
+          )}
 
-            <div className="scanner-controls">
-              {isAdmin && (
-                <div className="scanner-mode-group" role="group">
+          {/* Parked / Held Carts Strip */}
+          {heldCarts.length > 0 && (
+            <div className="held-carts-bar">
+              <strong>{t.heldCarts}:</strong>
+              {heldCarts.map((hc) => {
+                const count = (hc.items || []).reduce((s, i) => s + i.quantity, 0);
+                return (
+                  <span key={hc.id} className="held-cart-chip">
+                    <span>
+                      {hc.time} · {count} {t.itemsWord}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-success"
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                      onClick={() => handleRestoreHeldCart(hc.id)}
+                    >
+                      {t.restoreCart}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                      onClick={() => handleDiscardHeldCart(hc.id)}
+                    >
+                      {t.discardCart}
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ================================================================= */}
+          {/* PAGE 1: DEDICATED ADD NEW ITEM PAGE (Admin)                       */}
+          {/* ================================================================= */}
+          {activePage === 'add-item' && isAdmin && (
+            <section className="subpage-card" aria-label={t.addNewItemTitle}>
+              <div className="subpage-header">
+                <div>
+                  <h2 className="subpage-title">{t.addNewItemTitle}</h2>
+                  <p className="subpage-subtitle">{t.addNewItemSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => navigateToPage('main')}
+                >
+                  {t.backToShop}
+                </button>
+              </div>
+
+              <form onSubmit={handleAddItem}>
+                <div className="form-grid">
+                  <div className="form-field form-field--full">
+                    <label className="field-label" htmlFor="add-item-name">
+                      {t.itemNamePlaceholder} *
+                    </label>
+                    <input
+                      id="add-item-name"
+                      ref={newNameInputRef}
+                      className="input input-full"
+                      type="text"
+                      placeholder="e.g., USB-C Fast Charger or Rose Perfume"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      autoFocus
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="add-item-category">
+                      {t.categoryLabel} *
+                    </label>
+                    <select
+                      id="add-item-category"
+                      className="select input-full"
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value)}
+                    >
+                      <option value="Electronics">{t.electronics}</option>
+                      <option value="Cosmetics">{t.cosmetics}</option>
+                    </select>
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="add-item-price">
+                      {t.pricePlaceholder} *
+                    </label>
+                    <input
+                      id="add-item-price"
+                      className="input input-full"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={newPrice}
+                      onChange={(e) => setNewPrice(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="add-item-cost">
+                      {t.costPlaceholder} ({t.optionalLabel})
+                    </label>
+                    <input
+                      id="add-item-cost"
+                      className="input input-full"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={newCostPrice}
+                      onChange={(e) => setNewCostPrice(e.target.value)}
+                    />
+                    {renderProfitPreview(newPrice, newCostPrice)}
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="add-item-qty">
+                      {t.startingQtyLabel} *
+                    </label>
+                    <input
+                      id="add-item-qty"
+                      className="input input-full"
+                      type="number"
+                      min="0"
+                      step="1"
+                      placeholder="1"
+                      value={newQty}
+                      onChange={(e) => setNewQty(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  {newCategory === 'Cosmetics' && (
+                    <>
+                      <div className="form-field">
+                        <label className="field-label" htmlFor="add-item-expiry">
+                          {t.expiryDateLabel} ({t.optionalLabel})
+                        </label>
+                        <input
+                          id="add-item-expiry"
+                          className="input input-full"
+                          type="date"
+                          value={newExpiryDate}
+                          onChange={(e) => setNewExpiryDate(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="form-field">
+                        <label className="field-label" htmlFor="add-item-batch">
+                          {t.batchPlaceholder} ({t.optionalLabel})
+                        </label>
+                        <input
+                          id="add-item-batch"
+                          className="input input-full"
+                          type="text"
+                          placeholder="e.g., B-104"
+                          value={newBatchCode}
+                          onChange={(e) => setNewBatchCode(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div className="form-field form-field--full">
+                    <label className="field-label" htmlFor="add-item-barcode">
+                      {t.barcodePlaceholder}
+                    </label>
+                    <div className="barcode-input-row">
+                      <input
+                        id="add-item-barcode"
+                        ref={newBarcodeInputRef}
+                        data-barcode-field="true"
+                        className="input"
+                        type="text"
+                        placeholder={t.scanInputPlaceholder}
+                        value={newBarcode}
+                        onChange={(e) => setNewBarcode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const scanned = e.currentTarget.value.trim();
+                            if (scanned) {
+                              setNewBarcode(scanned);
+                              playScanBeep('register');
+                              showToast(`Barcode "${scanned}" captured for new item.`);
+                              if (!newName.trim()) newNameInputRef.current?.focus();
+                            }
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-scanner-tool"
+                        onClick={() => setShowCameraModal(true)}
+                      >
+                        {t.cameraScan}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="subpage-actions">
                   <button
                     type="button"
-                    className={`scanner-mode-btn ${scanMode === 'checkout' ? 'active' : ''}`}
-                    onClick={() => {
-                      setScanMode('checkout');
-                      scanInputRef.current?.focus();
-                    }}
+                    className="btn btn-secondary"
+                    onClick={() => navigateToPage('main')}
                   >
-                    {t.scanModeCheckout}
+                    {t.cancel}
                   </button>
-                  <button
-                    type="button"
-                    className={`scanner-mode-btn ${scanMode === 'register' ? 'active-register' : ''}`}
-                    onClick={() => {
-                      setScanMode('register');
-                      scanInputRef.current?.focus();
-                    }}
-                  >
-                    {t.scanModeRegister}
+                  <button type="submit" className="btn btn-primary">
+                    {t.addItemBtn}
                   </button>
                 </div>
-              )}
+              </form>
+            </section>
+          )}
 
-              <form className="scanner-form" onSubmit={handleManualBarcodeSubmit}>
+          {/* ================================================================= */}
+          {/* PAGE 2: DEDICATED EDIT ITEM PAGE (Admin)                          */}
+          {/* ================================================================= */}
+          {activePage === 'edit-item' && isAdmin && activeEditProduct && (
+            <section className="subpage-card" aria-label={t.editItemTitle}>
+              <div className="subpage-header">
+                <div>
+                  <h2 className="subpage-title">
+                    {t.editItemTitle}: {activeEditProduct.name}
+                  </h2>
+                  <p className="subpage-subtitle">{t.editItemSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => navigateToPage('main')}
+                >
+                  {t.backToShop}
+                </button>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveEdit(activeEditProduct);
+                }}
+              >
+                <div className="form-grid">
+                  <div className="form-field form-field--full">
+                    <label className="field-label" htmlFor="edit-item-name">
+                      {t.itemNamePlaceholder} *
+                    </label>
+                    <input
+                      id="edit-item-name"
+                      ref={editNameInputRef}
+                      className="input input-full"
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="edit-item-category">
+                      {t.categoryLabel} *
+                    </label>
+                    <select
+                      id="edit-item-category"
+                      className="select input-full"
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value)}
+                    >
+                      <option value="Electronics">{t.electronics}</option>
+                      <option value="Cosmetics">{t.cosmetics}</option>
+                    </select>
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label" htmlFor="edit-item-price">
+                      {t.pricePlaceholder} *
+                    </label>
+                    <input
+                      id="edit-item-price"
+                      className="input input-full"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editPrice}
+                      onChange={(e) => setEditPrice(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field form-field--full">
+                    <label className="field-label" htmlFor="edit-item-cost">
+                      {t.costPlaceholder} ({t.optionalLabel})
+                    </label>
+                    <input
+                      id="edit-item-cost"
+                      className="input input-full"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={editCostPrice}
+                      onChange={(e) => setEditCostPrice(e.target.value)}
+                    />
+                    {renderProfitPreview(editPrice, editCostPrice)}
+                  </div>
+
+                  {editCategory === 'Cosmetics' && (
+                    <>
+                      <div className="form-field">
+                        <label className="field-label" htmlFor="edit-item-expiry">
+                          {t.expiryDateLabel} ({t.optionalLabel})
+                        </label>
+                        <input
+                          id="edit-item-expiry"
+                          className="input input-full"
+                          type="date"
+                          value={editExpiryDate}
+                          onChange={(e) => setEditExpiryDate(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="form-field">
+                        <label className="field-label" htmlFor="edit-item-batch">
+                          {t.batchPlaceholder} ({t.optionalLabel})
+                        </label>
+                        <input
+                          id="edit-item-batch"
+                          className="input input-full"
+                          type="text"
+                          value={editBatchCode}
+                          onChange={(e) => setEditBatchCode(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div className="form-field form-field--full">
+                    <label className="field-label" htmlFor="edit-item-barcode">
+                      {t.barcodePlaceholder}
+                    </label>
+                    <div className="barcode-input-row">
+                      <input
+                        id="edit-item-barcode"
+                        ref={editBarcodeInputRef}
+                        data-barcode-field="true"
+                        className="input"
+                        type="text"
+                        placeholder={t.scanInputPlaceholder}
+                        value={editBarcode}
+                        onChange={(e) => setEditBarcode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            playScanBeep('register');
+                            showToast(
+                              `Barcode "${e.currentTarget.value.trim()}" ready — click ${t.saveChanges}.`
+                            );
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-scanner-tool"
+                        onClick={() => setShowCameraModal(true)}
+                      >
+                        {t.cameraScan}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="subpage-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigateToPage('main')}
+                  >
+                    {t.cancel}
+                  </button>
+                  <button type="submit" className="btn btn-success">
+                    {t.saveChanges}
+                  </button>
+                </div>
+              </form>
+
+              <div className="edit-extra-grid">
+                <div className="stock-actions-card">
+                  <h3 className="section-title" style={{ marginBottom: 0 }}>
+                    {t.stockActionsTitle}
+                  </h3>
+                  <div className="shop-subtitle">
+                    {t.currentStockLabel}:{' '}
+                    <strong style={{ fontSize: 16 }}>
+                      {getInventoryRecord(activeEditProduct).stock}
+                    </strong>
+                  </div>
+                  <div className="action-group">
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      onClick={() => openStockModal(activeEditProduct, 'restock')}
+                    >
+                      {t.restock}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-warning"
+                      onClick={() => openStockModal(activeEditProduct, 'writeoff')}
+                    >
+                      {t.writeOff}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="danger-zone-card">
+                  <h3 className="section-title" style={{ marginBottom: 0, color: '#b91c1c' }}>
+                    {t.dangerZoneTitle}
+                  </h3>
+                  <div className="shop-subtitle" style={{ color: '#991b1b' }}>
+                    {t.dangerZoneDesc}
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => handleDeleteProduct(activeEditProduct)}
+                    >
+                      {confirmDeleteId === editingId ? t.confirmDelete : t.delete}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* ================================================================= */}
+          {/* PAGE 3: DEDICATED CASH CART & CHECKOUT PAGE                       */}
+          {/* ================================================================= */}
+          {activePage === 'cart' && (
+            <section className="subpage-card" aria-label={t.cashCart}>
+              <div className="subpage-header">
+                <div>
+                  <h2 className="subpage-title">
+                    {t.cashCart} ({cartTotals.totalUnits} {t.itemsWord})
+                  </h2>
+                  <p className="subpage-subtitle">
+                    {t.addMoreItems} / {t.quickCashLabel}
+                  </p>
+                </div>
+                <div className="header-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => navigateToPage('main')}
+                  >
+                    {t.addMoreItems}
+                  </button>
+                  {cart.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-warning"
+                        onClick={handleHoldCart}
+                      >
+                        {t.holdCart}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={handleClearCart}
+                      >
+                        {t.clearCart}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <form className="cart-scan-bar" onSubmit={handleManualBarcodeSubmit}>
+                <span className="scanner-dot" />
                 <input
                   ref={scanInputRef}
                   data-barcode-field="true"
                   className="input input-scanner"
+                  style={{ flex: '1 1 200px' }}
                   type="text"
                   placeholder={t.scanInputPlaceholder}
                   value={manualBarcode}
                   onChange={(e) => setManualBarcode(e.target.value)}
                 />
-                <button type="submit" className="btn btn-sm btn-success">{t.scanBtn}</button>
+                <button type="submit" className="btn btn-sm btn-success">
+                  {t.scanBtn}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-scanner-tool"
+                  onClick={() => setShowCameraModal(true)}
+                >
+                  {t.cameraScan}
+                </button>
               </form>
 
-              <button type="button" className="btn btn-sm btn-scanner-tool" onClick={() => setShowCameraModal(true)}>
-                {t.cameraScan}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-scanner-tool"
-                onClick={() => setSoundEnabled((prev) => !prev)}
-              >
-                {soundEnabled ? t.soundOn : t.soundOff}
-              </button>
-            </div>
-          </section>
-
-          {isOfflineSession && (
-            <div className="error-banner">
-              Offline session active (no JWT token) — backend requests will return 401 Unauthorized.
-              Click Sign Out and Sign In again to connect to API Gateway (port 8082).
-            </div>
-          )}
-
-          {toast && <div className={toast.isError ? 'error-banner' : 'toast'}>{toast.message}</div>}
-
-          {/* Cash Cart Box */}
-          {cart.length > 0 && (
-            <section className="cart-panel">
-              <div className="cart-header">
-                <strong style={{ color: '#1e3a8a', fontSize: 15 }}>
-                  {t.cashCart} ({cartTotals.totalUnits} items)
-                </strong>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={handleClearCart}>
-                  {t.clearCart}
-                </button>
-              </div>
-
-              <div className="cart-items">
-                {cart.map((item) => (
-                  <div className="cart-row" key={item.pid}>
-                    <div>
-                      <strong>{item.name}</strong>
-                      <span style={{ color: '#64748b', marginLeft: 8 }}>${item.price.toFixed(2)} each</span>
-                    </div>
-                    <div className="inline-group">
-                      <button type="button" className="btn btn-sm btn-secondary" onClick={() => handleUpdateCartQty(item.pid, -1)}>
-                        -
-                      </button>
-                      <strong>{item.quantity}</strong>
-                      <button type="button" className="btn btn-sm btn-secondary" onClick={() => handleUpdateCartQty(item.pid, 1)}>
-                        +
-                      </button>
-                      <strong style={{ minWidth: 68, textAlign: 'right' }}>
-                        ${(item.price * item.quantity).toFixed(2)}
-                      </strong>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="cart-checkout-bar">
-                <div className="cart-metrics">
-                  <span>{t.subtotal}: <strong>${cartTotals.subtotal.toFixed(2)}</strong></span>
-                  <div className="inline-group">
-                    <label htmlFor="cart-discount-type" style={{ fontWeight: 600, color: '#334155' }}>
-                      {t.discount}:
-                    </label>
-                    <select
-                      id="cart-discount-type"
-                      className="select input-inline"
-                      style={{ width: 78 }}
-                      value={discountType}
-                      onChange={(e) => setDiscountType(e.target.value)}
-                    >
-                      <option value="percent">% Off</option>
-                      <option value="fixed">$ Off</option>
-                    </select>
-                    <input
-                      className="input input-inline"
-                      style={{ width: 78 }}
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="0"
-                      value={discountValue}
-                      onChange={(e) => setDiscountValue(e.target.value)}
-                    />
-                  </div>
-                  <span>
-                    {t.total}: <strong style={{ color: '#047857', fontSize: 16 }}>${cartTotals.finalTotal.toFixed(2)}</strong>
-                  </span>
-                  <div className="inline-group">
-                    <label htmlFor="cash-received" style={{ fontWeight: 600, color: '#334155' }}>
-                      {t.cashReceived}:
-                    </label>
-                    <input
-                      id="cash-received"
-                      className="input input-inline"
-                      style={{ width: 92 }}
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="0.00"
-                      value={cashReceived}
-                      onChange={(e) => setCashReceived(e.target.value)}
-                    />
-                  </div>
-                  <span>{t.changeDue}: <strong>${cartTotals.changeDue.toFixed(2)}</strong></span>
+              {cart.length === 0 ? (
+                <div className="empty-state">
+                  <p style={{ margin: 0, fontSize: 15 }}>{t.emptyCartText}</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => navigateToPage('main')}
+                  >
+                    {t.backToShop}
+                  </button>
                 </div>
-                <button type="button" className="btn btn-success" onClick={handleCompleteCartCheckout}>
-                  {t.completeSale}
-                </button>
-              </div>
+              ) : (
+                <div className="cart-page-grid">
+                  <div className="table-wrapper" style={{ marginBottom: 0 }}>
+                    <table className="inventory-table">
+                      <thead>
+                        <tr>
+                          <th>{t.colItem}</th>
+                          <th>{t.colUnitPrice}</th>
+                          <th>{t.colQty}</th>
+                          <th>{t.colLineTotal}</th>
+                          <th>{t.colActions}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cart.map((item) => {
+                          const stock = getInventoryRecord(item.product).stock;
+                          return (
+                            <tr key={item.pid}>
+                              <td>
+                                <strong>{item.name}</strong>
+                                <div className="summary-sub">
+                                  {t.inStockWord}: {stock}
+                                </div>
+                              </td>
+                              <td>${item.price.toFixed(2)}</td>
+                              <td>
+                                <div className="inline-group">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleUpdateCartQty(item.pid, -1)}
+                                  >
+                                    -
+                                  </button>
+                                  <strong style={{ minWidth: 22, textAlign: 'center' }}>
+                                    {item.quantity}
+                                  </strong>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleUpdateCartQty(item.pid, 1)}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </td>
+                              <td>
+                                <strong>${(item.price * item.quantity).toFixed(2)}</strong>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  onClick={() => handleRemoveCartItem(item.pid)}
+                                >
+                                  {t.removeItem}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="cart-summary-card">
+                    <div className="cart-summary-line">
+                      <span>{t.subtotal}</span>
+                      <strong>${cartTotals.subtotal.toFixed(2)}</strong>
+                    </div>
+
+                    <div className="form-field">
+                      <label className="field-label" htmlFor="cart-discount-type">
+                        {t.discount}
+                      </label>
+                      <div className="inline-group">
+                        <select
+                          id="cart-discount-type"
+                          className="select input-inline"
+                          style={{ width: 92 }}
+                          value={discountType}
+                          onChange={(e) => setDiscountType(e.target.value)}
+                        >
+                          <option value="percent">% Off</option>
+                          <option value="fixed">$ Off</option>
+                        </select>
+                        <input
+                          className="input input-inline"
+                          style={{ flex: 1 }}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="0"
+                          value={discountValue}
+                          onChange={(e) => setDiscountValue(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    {cartTotals.discountAmount > 0 && (
+                      <div className="cart-summary-line" style={{ color: '#b91c1c' }}>
+                        <span>{t.discount}</span>
+                        <strong>-${cartTotals.discountAmount.toFixed(2)}</strong>
+                      </div>
+                    )}
+
+                    <div className="cart-summary-line cart-summary-total">
+                      <span>{t.total}</span>
+                      <span>${cartTotals.finalTotal.toFixed(2)}</span>
+                    </div>
+
+                    <div className="form-field">
+                      <label className="field-label" htmlFor="cash-received">
+                        {t.cashReceived}
+                      </label>
+                      <div className="inline-group">
+                        <input
+                          id="cash-received"
+                          className="input input-inline"
+                          style={{ flex: 1 }}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="0.00"
+                          value={cashReceived}
+                          onChange={(e) => setCashReceived(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => setCashReceived(cartTotals.finalTotal.toFixed(2))}
+                        >
+                          {t.exactCash}
+                        </button>
+                      </div>
+                      <div className="quick-cash-row" aria-label={t.quickCashLabel}>
+                        {[5, 10, 20, 50, 100].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => setCashReceived(amt.toFixed(2))}
+                          >
+                            ${amt}
+                          </button>
+                        ))}
+                        {cashReceived !== '' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => setCashReceived('')}
+                          >
+                            {t.clearCash}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {cartTotals.isShort && (
+                      <div className="cash-owes" role="alert">
+                        <span>{t.stillOwes}</span>
+                        <strong>${cartTotals.amountOwed.toFixed(2)}</strong>
+                      </div>
+                    )}
+
+                    <div className="cart-summary-line">
+                      <span>{t.changeDue}</span>
+                      <strong style={{ fontSize: 16 }}>${cartTotals.changeDue.toFixed(2)}</strong>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-success btn-full"
+                      disabled={cartTotals.isShort}
+                      onClick={handleCompleteCartCheckout}
+                    >
+                      {t.completeSale}
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
-          {/* Toolbar & Search */}
-          <div className="toolbar">
-            <div className="filter-group">
-              {[
-                { key: 'All', label: t.all },
-                { key: 'Electronics', label: t.electronics },
-                { key: 'Cosmetics', label: t.cosmetics },
-                { key: 'LowStock', label: t.lowStockLabel },
-                { key: 'Expiring', label: t.expiringFilter },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  className={`btn-filter ${activeCategory === tab.key ? 'active' : ''}`}
-                  onClick={() => setActiveCategory(tab.key)}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="toolbar-right">
-              <input
-                className="input input-search"
-                type="text"
-                placeholder={t.searchPlaceholder}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchTerm.trim()) {
-                    const norm = normalizeName(searchTerm);
-                    const exactMatch = products.find(
-                      (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === norm
-                    );
-                    if (exactMatch) {
-                      e.preventDefault();
-                      processScannedBarcode(searchTerm.trim());
-                      setSearchTerm('');
-                    }
-                  }
-                }}
-              />
-            </div>
-          </div>
+          {/* ================================================================= */}
+          {/* PAGE 4: DEDICATED NET PROFIT REPORT PAGE (Admin)                  */}
+          {/* ================================================================= */}
+          {activePage === 'profit' && isAdmin && (
+            <section className="subpage-card" aria-label={t.profitReportTitle}>
+              <div className="subpage-header">
+                <div>
+                  <h2 className="subpage-title">{t.profitReportTitle}</h2>
+                  <p className="subpage-subtitle">{t.profitReportSubtitle}</p>
+                </div>
+                <div className="header-actions">
+                  <div className="filter-group">
+                    <button
+                      type="button"
+                      className={`btn-filter ${profitScope === 'today' ? 'active' : ''}`}
+                      onClick={() => setProfitScope('today')}
+                    >
+                      {t.todayLabel}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-filter ${profitScope === 'all' ? 'active' : ''}`}
+                      onClick={() => setProfitScope('all')}
+                    >
+                      {t.allRecordedLabel}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => navigateToPage('main')}
+                  >
+                    {t.backToShop}
+                  </button>
+                </div>
+              </div>
 
-          {/* Inventory Table */}
-          <div className="table-wrapper">
-            <table className="inventory-table">
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Category</th>
-                  <th>Price</th>
-                  <th>In Stock</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredProducts.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={{ color: '#64748b', fontSize: 13 }}>No matching items found.</td>
-                  </tr>
-                ) : (
-                  filteredProducts.map((product) => {
-                    const pid = product.productId || String(product.id);
-                    const isEditing = editingId === pid;
-                    const inv = getInventoryRecord(product);
-                    const meta = getProductMeta(product);
-                    const expiry = getExpiryStatus(meta.expiryDate);
-                    const stockClass = inv.stock <= 0 ? 'stock-out' : inv.stock <= 3 ? 'stock-low' : 'stock-ok';
+              <div className="summary-grid">
+                <div className="summary-card">
+                  <span className="summary-label">
+                    {t.todaysProfit} ({profitScope === 'today' ? t.todayLabel : t.allRecordedLabel})
+                  </span>
+                  <strong
+                    className={`summary-value ${profitReport.netProfit >= 0 ? 'stock-ok' : 'stock-out'}`}
+                  >
+                    ${profitReport.netProfit.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="summary-card">
+                  <span className="summary-label">{t.revenueLabel}</span>
+                  <strong className="summary-value">${profitReport.revenue.toFixed(2)}</strong>
+                </div>
+                <div className="summary-card">
+                  <span className="summary-label">{t.cogsLabel}</span>
+                  <strong className="summary-value">${profitReport.cogs.toFixed(2)}</strong>
+                </div>
+                <div className="summary-card">
+                  <span className="summary-label">{t.marginLabel}</span>
+                  <strong className="summary-value">{profitReport.marginPct.toFixed(1)}%</strong>
+                </div>
+                <div className="summary-card">
+                  <span className="summary-label">{t.writeOffLossLabel}</span>
+                  <strong className="summary-value stock-out">
+                    ${profitReport.writeOffLoss.toFixed(2)}
+                  </strong>
+                </div>
+              </div>
 
-                    return (
-                      <tr key={pid} className={expiry.status === 'expired' ? 'row-expired' : ''}>
-                        <td>
-                          {isEditing ? (
-                            <div className="edit-stack">
-                              <input
-                                className="input input-inline"
-                                type="text"
-                                value={editName}
-                                onChange={(e) => setEditName(e.target.value)}
-                              />
-                              <div className="edit-subrow">
-                                <input
-                                  data-barcode-field="true"
-                                  className="input input-inline input-edit-barcode"
-                                  type="text"
-                                  placeholder={t.barcodePlaceholder}
-                                  title={t.barcodeLabel}
-                                  value={editBarcode}
-                                  onChange={(e) => setEditBarcode(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      playScanBeep('register');
-                                      showToast(`Barcode "${e.currentTarget.value.trim()}" ready — click Save.`);
-                                    }
-                                  }}
-                                />
-                                {editCategory === 'Cosmetics' && (
-                                  <>
-                                    <input
-                                      className="input input-inline input-edit-date"
-                                      type="date"
-                                      title={t.expiryAlerts}
-                                      value={editExpiryDate}
-                                      onChange={(e) => setEditExpiryDate(e.target.value)}
-                                    />
-                                    <input
-                                      className="input input-inline input-edit-batch"
-                                      type="text"
-                                      placeholder={t.batchPlaceholder}
-                                      value={editBatchCode}
-                                      onChange={(e) => setEditBatchCode(e.target.value)}
-                                    />
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          ) : (
-                            <div>
-                              <span className="item-name">{product.name}</span>
-                              {(expiry.status !== 'none' || meta.batchCode || meta.barcode || product.barcode) && (
-                                <div className="meta-tags">
-                                  {(meta.barcode || product.barcode) && (
-                                    <span className="barcode-pill"># {meta.barcode || product.barcode}</span>
-                                  )}
-                                  {expiry.status !== 'none' && (
-                                    <span className={`expiry-pill expiry-pill--${expiry.status}`}>{expiry.label}</span>
-                                  )}
-                                  {meta.batchCode && (
-                                    <span className="batch-pill">{t.batchLabel}: {meta.batchCode}</span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {isEditing ? (
-                            <select
-                              className="select input-inline"
-                              value={editCategory}
-                              onChange={(e) => setEditCategory(e.target.value)}
-                            >
-                              <option value="Electronics">{t.electronics}</option>
-                              <option value="Cosmetics">{t.cosmetics}</option>
-                            </select>
-                          ) : (
-                            getCategory(product)
-                          )}
-                        </td>
-                        <td>
-                          {isEditing ? (
-                            <div className="edit-stack">
-                              <input
-                                className="input input-inline"
-                                style={{ width: 92 }}
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={editPrice}
-                                onChange={(e) => setEditPrice(e.target.value)}
-                              />
-                              <input
-                                className="input input-inline"
-                                style={{ width: 92 }}
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                placeholder={t.costPlaceholder}
-                                value={editCostPrice}
-                                onChange={(e) => setEditCostPrice(e.target.value)}
-                              />
-                            </div>
-                          ) : (
-                            <div>
-                              <strong>${Number(product.price || 0).toFixed(2)}</strong>
-                              {isAdmin && meta.costPrice != null && !Number.isNaN(Number(meta.costPrice)) && (
-                                <div className="summary-sub">Cost: ${Number(meta.costPrice).toFixed(2)}</div>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <td className={stockClass}>{inv.stock}</td>
-                        <td>
-                          {isEditing ? (
-                            <div className="action-group">
-                              <button type="button" className="btn btn-sm btn-success" onClick={() => handleSaveEdit(product)}>
-                                {t.save}
-                              </button>
-                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingId(null)}>
-                                {t.cancel}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="action-group">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
-                                disabled={inv.stock <= 0}
-                                onClick={() => handleAddToCart(product)}
-                              >
-                                {t.addCart}
-                              </button>
-                              {isAdmin && (
-                                <>
-                                  <button type="button" className="btn btn-sm btn-success" onClick={() => openStockModal(product, 'restock')}>
-                                    {t.restock}
-                                  </button>
-                                  <button type="button" className="btn btn-sm btn-warning" onClick={() => openStockModal(product, 'writeoff')}>
-                                    {t.writeOff}
-                                  </button>
-                                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => startEditing(product)}>
-                                    {t.edit}
-                                  </button>
-                                  <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteProduct(product)}>
-                                    {confirmDeleteId === pid ? t.confirmDelete : t.delete}
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Recent Sales History */}
-          <section className="section-card">
-            <h2 className="section-title">{t.recentSales}</h2>
-            <div className="table-wrapper" style={{ marginBottom: 0, border: 'none' }}>
-              <table className="inventory-table">
-                <thead>
-                  <tr>
-                    <th>Receipt #</th>
-                    <th>Time</th>
-                    <th>Items</th>
-                    <th>{t.discount}</th>
-                    <th>{t.total}</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {salesHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} style={{ color: '#64748b', fontSize: 13 }}>No cash sales recorded yet.</td>
-                    </tr>
-                  ) : (
-                    salesHistory.slice(0, 25).map((sale) => (
-                      <tr
-                        key={sale.receiptNo}
-                        style={sale.voided ? { opacity: 0.55, textDecoration: 'line-through' } : undefined}
-                      >
-                        <td>
-                          <strong>{sale.receiptNo}</strong>
-                          {sale.voided && <span className="void-badge">VOIDED</span>}
-                        </td>
-                        <td>{sale.displayTime}</td>
-                        <td>{(sale.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ')}</td>
-                        <td>{Number(sale.discount || 0) > 0 ? `-$${Number(sale.discount).toFixed(2)}` : '—'}</td>
-                        <td><strong>${Number(sale.total || 0).toFixed(2)}</strong></td>
-                        <td>
-                          <div className="action-group">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-secondary"
-                              onClick={() => {
-                                setLastCompletedSale(sale);
-                                setShowReceiptModal(true);
-                              }}
-                            >
-                              {t.receipt}
-                            </button>
-                            {isAdmin && !sale.voided && (
-                              <button type="button" className="btn btn-sm btn-danger" onClick={() => handleVoidSale(sale)}>
-                                {t.voidReturn}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {/* Write-Off Log (Admin) */}
-          {isAdmin && (
-            <section className="section-card">
-              <h2 className="section-title">{t.writeOffLog}</h2>
-              <div className="table-wrapper" style={{ marginBottom: 0, border: 'none' }}>
+              <div className="table-wrapper" style={{ marginBottom: 0 }}>
                 <table className="inventory-table">
                   <thead>
                     <tr>
-                      <th>Time</th>
-                      <th>Item</th>
-                      <th>Qty Lost</th>
-                      <th>Reason</th>
-                      <th>Est. Cost Loss</th>
+                      <th>{t.colReceiptNo}</th>
+                      <th>{t.colTime}</th>
+                      <th>{t.colItems}</th>
+                      <th>{t.revenueLabel}</th>
+                      <th>{t.cogsLabel}</th>
+                      <th>{t.colProfit}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {writeOffLog.length === 0 ? (
+                    {profitReport.rows.length === 0 ? (
                       <tr>
-                        <td colSpan={5} style={{ color: '#64748b', fontSize: 13 }}>
-                          No damaged or expired write-offs logged yet.
+                        <td colSpan={6} style={{ color: '#64748b', fontSize: 13 }}>
+                          {t.noProfitSalesFound}
                         </td>
                       </tr>
                     ) : (
-                      writeOffLog.slice(0, 25).map((entry) => (
-                        <tr key={entry.id}>
-                          <td>{entry.timestamp}</td>
-                          <td><strong>{entry.productName}</strong></td>
-                          <td className="stock-out">-{entry.qty}</td>
-                          <td>{entry.reason}</td>
-                          <td>${Number(entry.costLoss || 0).toFixed(2)}</td>
+                      profitReport.rows.map((r) => (
+                        <tr key={r.receiptNo}>
+                          <td>
+                            <strong>{r.receiptNo}</strong>
+                          </td>
+                          <td>{r.displayTime}</td>
+                          <td>
+                            {r.itemsLabel}
+                            {r.missingCost && (
+                              <div className="summary-sub" style={{ color: '#b45309' }}>
+                                {t.missingCostNote}
+                              </div>
+                            )}
+                          </td>
+                          <td>${r.revenue.toFixed(2)}</td>
+                          <td>${r.cogs.toFixed(2)}</td>
+                          <td className={r.profit >= 0 ? 'stock-ok' : 'stock-out'}>
+                            ${r.profit.toFixed(2)}
+                          </td>
                         </tr>
                       ))
                     )}
@@ -2965,26 +4628,566 @@ function SabinaShopApp() {
             </section>
           )}
 
+          {/* ================================================================= */}
+          {/* MAIN PAGE: DASHBOARD OVERVIEW & TABBED WORKSPACE                  */}
+          {/* ================================================================= */}
+          {activePage === 'main' && (
+            <>
+              {/* KPI Grid (Net Profit dollar value hidden behind accessible clickable card) */}
+              <div className="summary-grid">
+                <div className="summary-card">
+                  <span className="summary-label">{t.todaysCash}</span>
+                  <strong className="summary-value">${dashboardStats.cashTotal.toFixed(2)}</strong>
+                </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="summary-card summary-card-btn summary-card-btn--profit"
+                    onClick={() => navigateToPage('profit')}
+                    aria-label={`${t.todaysProfit} — ${t.viewReport}`}
+                  >
+                    <span className="summary-label">{t.todaysProfit}</span>
+                    <span className="summary-hidden-pill">{t.viewReport}</span>
+                    <span className="summary-sub">{t.profitHiddenHint}</span>
+                  </button>
+                )}
+                <div className="summary-card">
+                  <span className="summary-label">{t.totalItems}</span>
+                  <strong className="summary-value">{products.length}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="summary-card summary-card-btn"
+                  onClick={() => setShowLowStockModal(true)}
+                  aria-label={`${t.lowStockLabel}: ${dashboardStats.lowStockItems.length}`}
+                >
+                  <span className="summary-label">{t.lowStockLabel}</span>
+                  <strong className="summary-value stock-low">
+                    {dashboardStats.lowStockItems.length}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  className="summary-card summary-card-btn"
+                  onClick={() => {
+                    setMainTab('inventory');
+                    setActiveCategory('Expiring');
+                  }}
+                  aria-label={`${t.expiryAlerts}: ${dashboardStats.expiryAlertCount}`}
+                >
+                  <span className="summary-label">{t.expiryAlerts}</span>
+                  <strong
+                    className={`summary-value ${dashboardStats.expiryAlertCount > 0 ? 'stock-out' : 'stock-ok'}`}
+                  >
+                    {dashboardStats.expiryAlertCount}
+                  </strong>
+                </button>
+              </div>
+
+              {/* Simplified Barcode Scanner Bar */}
+              <section className="scanner-bar" aria-label="Barcode scanner controls">
+                <div className="scanner-status">
+                  <span className="scanner-dot" />
+                  <span>{t.scannerReady}</span>
+                  {lastScannedInfo && (
+                    <span
+                      className={`scanner-last ${lastScannedInfo.status === 'error' ? 'scanner-last--error' : 'scanner-last--ok'}`}
+                    >
+                      {lastScannedInfo.code} · {lastScannedInfo.message}
+                    </span>
+                  )}
+                </div>
+
+                <div className="scanner-controls">
+                  <form className="scanner-form" onSubmit={handleManualBarcodeSubmit}>
+                    <input
+                      ref={scanInputRef}
+                      data-barcode-field="true"
+                      className="input input-scanner"
+                      type="text"
+                      placeholder={t.scanInputPlaceholder}
+                      value={manualBarcode}
+                      onChange={(e) => setManualBarcode(e.target.value)}
+                    />
+                    <button type="submit" className="btn btn-sm btn-success">
+                      {t.scanBtn}
+                    </button>
+                  </form>
+
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-scanner-tool"
+                    onClick={() => setShowCameraModal(true)}
+                  >
+                    {t.cameraScan}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-scanner-tool"
+                    onClick={() => setSoundEnabled((prev) => !prev)}
+                  >
+                    {soundEnabled ? t.soundOn : t.soundOff}
+                  </button>
+                </div>
+              </section>
+
+              {/* Workspace Tabs: Inventory | Recent Sales | Write-Offs */}
+              <div className="section-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mainTab === 'inventory'}
+                  className={`section-tab-btn ${mainTab === 'inventory' ? 'active' : ''}`}
+                  onClick={() => setMainTab('inventory')}
+                >
+                  {t.tabInventory} ({products.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mainTab === 'sales'}
+                  className={`section-tab-btn ${mainTab === 'sales' ? 'active' : ''}`}
+                  onClick={() => setMainTab('sales')}
+                >
+                  {t.tabSales} ({salesHistory.length})
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mainTab === 'writeoffs'}
+                    className={`section-tab-btn ${mainTab === 'writeoffs' ? 'active' : ''}`}
+                    onClick={() => setMainTab('writeoffs')}
+                  >
+                    {t.tabWriteOffs} ({writeOffLog.length})
+                  </button>
+                )}
+              </div>
+
+              {/* TAB 1: INVENTORY */}
+              {mainTab === 'inventory' && (
+                <>
+                  <div className="toolbar">
+                    <div className="filter-group">
+                      {[
+                        { key: 'All', label: `${t.all} (${categoryCounts.all})` },
+                        {
+                          key: 'Electronics',
+                          label: `${t.electronics} (${categoryCounts.electronics})`,
+                        },
+                        { key: 'Cosmetics', label: `${t.cosmetics} (${categoryCounts.cosmetics})` },
+                        {
+                          key: 'LowStock',
+                          label: `${t.lowStockLabel} (${categoryCounts.lowStock})`,
+                        },
+                        {
+                          key: 'Expiring',
+                          label: `${t.expiringFilter} (${categoryCounts.expiring})`,
+                        },
+                      ].map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          className={`btn-filter ${activeCategory === tab.key ? 'active' : ''}`}
+                          onClick={() => setActiveCategory(tab.key)}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="toolbar-right">
+                      <select
+                        className="select sort-select"
+                        aria-label={t.sortLabel}
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value)}
+                      >
+                        <option value="name-asc">{t.sortName}</option>
+                        <option value="stock-asc">{t.sortStock}</option>
+                        <option value="price-desc">{t.sortPrice}</option>
+                        <option value="expiry-asc">{t.sortExpiry}</option>
+                      </select>
+                      <div className="search-box-wrap">
+                        <input
+                          ref={searchInputRef}
+                          className="input input-search"
+                          type="text"
+                          placeholder={t.searchPlaceholder}
+                          value={searchTerm}
+                          onChange={(e) => setSearchTerm(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && searchTerm.trim()) {
+                              const norm = normalizeName(searchTerm);
+                              const exactMatch = products.find(
+                                (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === norm
+                              );
+                              if (exactMatch) {
+                                e.preventDefault();
+                                processScannedBarcode(searchTerm.trim());
+                                setSearchTerm('');
+                              }
+                            }
+                          }}
+                        />
+                        {searchTerm && (
+                          <button
+                            type="button"
+                            className="search-clear-btn"
+                            onClick={() => {
+                              setSearchTerm('');
+                              searchInputRef.current?.focus();
+                            }}
+                          >
+                            {t.clearSearch}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="table-wrapper">
+                    <table className="inventory-table">
+                      <thead>
+                        <tr>
+                          <th>{t.colItem}</th>
+                          <th>{t.colCategory}</th>
+                          <th>{t.colPrice}</th>
+                          <th>{t.colInStock}</th>
+                          <th>{t.colActions}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredProducts.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ color: '#64748b', fontSize: 13 }}>
+                              {t.noItemsFound}
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredProducts.map((product) => {
+                            const pid = product.productId || String(product.id);
+                            const inv = getInventoryRecord(product);
+                            const meta = getProductMeta(product);
+                            const cat = getCategory(product);
+                            const expiry = getExpiryStatus(meta.expiryDate);
+                            const stockClass =
+                              inv.stock <= 0 ? 'stock-out' : inv.stock <= 3 ? 'stock-low' : 'stock-ok';
+
+                            return (
+                              <tr key={pid} className={expiry.status === 'expired' ? 'row-expired' : ''}>
+                                <td>
+                                  <div>
+                                    <span className="item-name">{product.name}</span>
+                                    {(expiry.status !== 'none' ||
+                                      meta.batchCode ||
+                                      meta.barcode ||
+                                      product.barcode) && (
+                                      <div className="meta-tags">
+                                        {(meta.barcode || product.barcode) && (
+                                          <span className="barcode-pill">
+                                            # {meta.barcode || product.barcode}
+                                          </span>
+                                        )}
+                                        {expiry.status !== 'none' && (
+                                          <span className={`expiry-pill expiry-pill--${expiry.status}`}>
+                                            {expiry.label}
+                                          </span>
+                                        )}
+                                        {meta.batchCode && (
+                                          <span className="batch-pill">
+                                            {t.batchLabel}: {meta.batchCode}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                                <td>
+                                  <span
+                                    className={`cat-pill ${
+                                      cat === 'Cosmetics' ? 'cat-pill--cosmetics' : 'cat-pill--electronics'
+                                    }`}
+                                  >
+                                    {cat === 'Cosmetics' ? t.cosmetics : t.electronics}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div>
+                                    <strong>${Number(product.price || 0).toFixed(2)}</strong>
+                                    {isAdmin &&
+                                      meta.costPrice != null &&
+                                      !Number.isNaN(Number(meta.costPrice)) && (
+                                        <div className="summary-sub">
+                                          {t.costLabelShort}: ${Number(meta.costPrice).toFixed(2)}
+                                        </div>
+                                      )}
+                                  </div>
+                                </td>
+                                <td className={stockClass}>{inv.stock}</td>
+                                <td>
+                                  <div className="action-group">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      disabled={inv.stock <= 0}
+                                      onClick={() => handleAddToCart(product, true)}
+                                    >
+                                      {t.addCart}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-success btn-quick-plus"
+                                      disabled={inv.stock <= 0}
+                                      title={t.quickAddTitle}
+                                      aria-label={`${t.quickAddTitle}: ${product.name}`}
+                                      onClick={() => handleAddToCart(product, false)}
+                                    >
+                                      +
+                                    </button>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-secondary"
+                                        onClick={() => startEditing(product)}
+                                      >
+                                        {t.edit}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+              {/* TAB 2: RECENT SALES */}
+              {mainTab === 'sales' && (
+                <section className="section-card">
+                  <h2 className="section-title">{t.recentSales}</h2>
+                  <div className="table-wrapper" style={{ marginBottom: 0, border: 'none' }}>
+                    <table className="inventory-table">
+                      <thead>
+                        <tr>
+                          <th>{t.colReceiptNo}</th>
+                          <th>{t.colTime}</th>
+                          <th>{t.colItems}</th>
+                          <th>{t.discount}</th>
+                          <th>{t.total}</th>
+                          <th>{t.colActions}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {salesHistory.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ color: '#64748b', fontSize: 13 }}>
+                              {t.noSalesFound}
+                            </td>
+                          </tr>
+                        ) : (
+                          salesHistory.slice(0, 50).map((sale) => (
+                            <tr
+                              key={sale.receiptNo}
+                              style={
+                                sale.voided
+                                  ? { opacity: 0.55, textDecoration: 'line-through' }
+                                  : undefined
+                              }
+                            >
+                              <td>
+                                <strong>{sale.receiptNo}</strong>
+                                {sale.voided && <span className="void-badge">{t.voidedBadge}</span>}
+                              </td>
+                              <td>{sale.displayTime}</td>
+                              <td>
+                                {(sale.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                              </td>
+                              <td>
+                                {Number(sale.discount || 0) > 0
+                                  ? `-$${Number(sale.discount).toFixed(2)}`
+                                  : '—'}
+                              </td>
+                              <td>
+                                <strong>${Number(sale.total || 0).toFixed(2)}</strong>
+                              </td>
+                              <td>
+                                <div className="action-group">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => {
+                                      setLastCompletedSale(sale);
+                                      setPrintMode('receipt');
+                                      setShowReceiptModal(true);
+                                    }}
+                                  >
+                                    {t.receipt}
+                                  </button>
+                                  {isAdmin && !sale.voided && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-danger"
+                                      onClick={() => handleVoidSale(sale)}
+                                    >
+                                      {t.voidReturn}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              {/* TAB 3: WRITE-OFF LOG (Admin) */}
+              {mainTab === 'writeoffs' && isAdmin && (
+                <section className="section-card">
+                  <h2 className="section-title">{t.writeOffLog}</h2>
+                  <div className="table-wrapper" style={{ marginBottom: 0, border: 'none' }}>
+                    <table className="inventory-table">
+                      <thead>
+                        <tr>
+                          <th>{t.colTime}</th>
+                          <th>{t.colItem}</th>
+                          <th>{t.colQtyLost}</th>
+                          <th>{t.colReason}</th>
+                          <th>{t.colCostLoss}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {writeOffLog.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ color: '#64748b', fontSize: 13 }}>
+                              {t.noWriteOffsFound}
+                            </td>
+                          </tr>
+                        ) : (
+                          writeOffLog.slice(0, 50).map((entry) => (
+                            <tr key={entry.id}>
+                              <td>{entry.timestamp}</td>
+                              <td>
+                                <strong>{entry.productName}</strong>
+                              </td>
+                              <td className="stock-out">-{entry.qty}</td>
+                              <td>{entry.reason}</td>
+                              <td>${Number(entry.costLoss || 0).toFixed(2)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          <div className="shortcut-hint">{t.shortcutHint}</div>
           <footer className="shop-footer">{t.copyright}</footer>
         </div>
+
+        {/* ================================================================= */}
+        {/* MODALS                                                            */}
+        {/* ================================================================= */}
+
+        {/* In-Place Re-Authenticate Modal (protects Cash Cart on 30-min JWT expiry) */}
+        {showReauthModal && (
+          <div className="modal-backdrop" onClick={() => setShowReauthModal(false)}>
+            <form
+              className="modal-card"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleReauthSubmit}
+            >
+              <div className="modal-header">
+                <h2 className="modal-title">{t.reauthTitle}</h2>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowReauthModal(false)}
+                >
+                  {t.close}
+                </button>
+              </div>
+              <p className="shop-subtitle">{t.reauthSubtitle}</p>
+              {reauthError && (
+                <div className="error-banner" style={{ marginBottom: 0 }}>
+                  {reauthError}
+                </div>
+              )}
+              <label className="field-label" htmlFor="reauth-user">
+                {t.username}
+              </label>
+              <input
+                id="reauth-user"
+                className="input input-full"
+                type="text"
+                value={reauthUser}
+                onChange={(e) => setReauthUser(e.target.value)}
+                required
+              />
+              <label className="field-label" htmlFor="reauth-pass">
+                {t.password}
+              </label>
+              <input
+                id="reauth-pass"
+                className="input input-full"
+                type="password"
+                value={reauthPass}
+                onChange={(e) => setReauthPass(e.target.value)}
+                autoFocus
+                required
+              />
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowReauthModal(false)}
+                >
+                  {t.cancel}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={reauthLoading}>
+                  {reauthLoading ? t.signingIn : t.signInAgain}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
         {/* Quick Restock / Damaged Write-Off Modal */}
         {stockModalProduct && isAdmin && (
           <div className="modal-backdrop" onClick={() => setStockModalProduct(null)}>
-            <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleConfirmStockModal}>
+            <form
+              className="modal-card"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleConfirmStockModal}
+            >
               <div className="modal-header">
                 <h2 className="modal-title">
-                  {stockModalMode === 'restock' ? 'Quick Restock' : 'Mark Damaged / Expired'}
+                  {stockModalMode === 'restock' ? t.stockModalRestock : t.stockModalWriteOff}
                 </h2>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setStockModalProduct(null)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setStockModalProduct(null)}
+                >
                   {t.close}
                 </button>
               </div>
               <p className="shop-subtitle">
-                <strong>{stockModalProduct.name}</strong> — Current stock:{' '}
+                <strong>{stockModalProduct.name}</strong> — {t.currentStockLabel}:{' '}
                 <strong>{getInventoryRecord(stockModalProduct).stock}</strong>
               </p>
-              <label className="field-label" htmlFor="stock-modal-qty">Quantity</label>
+              <label className="field-label" htmlFor="stock-modal-qty">
+                {t.quantityLabel}
+              </label>
               <input
                 id="stock-modal-qty"
                 className="input input-full"
@@ -2999,7 +5202,7 @@ function SabinaShopApp() {
               {stockModalMode === 'writeoff' && (
                 <>
                   <label className="field-label" htmlFor="stock-modal-reason">
-                    Reason (not counted as cash sale)
+                    {t.reasonLabel}
                   </label>
                   <select
                     id="stock-modal-reason"
@@ -3007,18 +5210,25 @@ function SabinaShopApp() {
                     value={stockModalReason}
                     onChange={(e) => setStockModalReason(e.target.value)}
                   >
-                    <option value="Damaged">Damaged</option>
-                    <option value="Expired">Expired</option>
-                    <option value="Lost">Lost / Missing</option>
+                    <option value="Damaged">{t.reasonDamaged}</option>
+                    <option value="Expired">{t.reasonExpired}</option>
+                    <option value="Lost">{t.reasonLost}</option>
                   </select>
                 </>
               )}
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setStockModalProduct(null)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setStockModalProduct(null)}
+                >
                   {t.cancel}
                 </button>
-                <button type="submit" className={`btn ${stockModalMode === 'restock' ? 'btn-success' : 'btn-danger'}`}>
-                  {stockModalMode === 'restock' ? 'Add to Stock' : 'Deduct Stock'}
+                <button
+                  type="submit"
+                  className={`btn ${stockModalMode === 'restock' ? 'btn-success' : 'btn-danger'}`}
+                >
+                  {stockModalMode === 'restock' ? t.addToStock : t.deductStock}
                 </button>
               </div>
             </form>
@@ -3031,16 +5241,24 @@ function SabinaShopApp() {
             <div className="modal-card modal-card--receipt" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <h2 className="modal-title">{t.receipt}</h2>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowReceiptModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowReceiptModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
               {renderReceiptBody(lastCompletedSale)}
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowReceiptModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowReceiptModal(false)}
+                >
                   {t.close}
                 </button>
-                <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+                <button type="button" className="btn btn-primary" onClick={triggerPrintReceipt}>
                   {t.printReceipt}
                 </button>
               </div>
@@ -3053,22 +5271,26 @@ function SabinaShopApp() {
           <div className="modal-backdrop" onClick={() => setShowLowStockModal(false)}>
             <div className="modal-card modal-card--wide" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
-                <h2 className="modal-title">{t.lowStockLabel} — Shopping List</h2>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowLowStockModal(false)}>
+                <h2 className="modal-title">{t.lowStockLabel}</h2>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowLowStockModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
               {dashboardStats.lowStockItems.length === 0 ? (
-                <p style={{ color: '#047857', fontWeight: 600 }}>All items are well stocked (&gt; 3).</p>
+                <p style={{ color: '#047857', fontWeight: 600 }}>{t.lowStockEmpty}</p>
               ) : (
                 <div className="table-wrapper" style={{ marginBottom: 0 }}>
                   <table className="inventory-table">
                     <thead>
                       <tr>
-                        <th>Item</th>
-                        <th>Stock</th>
-                        <th>Suggested Buy</th>
-                        <th>Est. Cost</th>
+                        <th>{t.colItem}</th>
+                        <th>{t.colInStock}</th>
+                        <th>{t.colBuyQty}</th>
+                        <th>{t.colEstCost}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -3078,7 +5300,9 @@ function SabinaShopApp() {
                         const cost = Number(getProductMeta(p).costPrice || 0);
                         return (
                           <tr key={p.productId || p.id}>
-                            <td><strong>{p.name}</strong></td>
+                            <td>
+                              <strong>{p.name}</strong>
+                            </td>
                             <td className="stock-low">{cur}</td>
                             <td>{buyQty}</td>
                             <td>${(cost * buyQty).toFixed(2)}</td>
@@ -3090,7 +5314,29 @@ function SabinaShopApp() {
                 </div>
               )}
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowLowStockModal(false)}>
+                {dashboardStats.lowStockItems.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleCopyLowStock}
+                    >
+                      {t.copyList}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={triggerPrintLowStock}
+                    >
+                      {t.printList}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowLowStockModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
@@ -3098,53 +5344,58 @@ function SabinaShopApp() {
           </div>
         )}
 
-        {/* Change Login Credentials Modal (Admin) */}
-        {showAdminCredsModal && isAdmin && (
-          <div className="modal-backdrop" onClick={() => setShowAdminCredsModal(false)}>
-            <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSaveCredentials}>
+        {/* Quick-Fill Username Hints Modal (No Hardcoded Passwords) */}
+        {showUserHintsModal && isAdmin && (
+          <div className="modal-backdrop" onClick={() => setShowUserHintsModal(false)}>
+            <form
+              className="modal-card"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSaveUserHints}
+            >
               <div className="modal-header">
                 <h2 className="modal-title">{t.changeLogin}</h2>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowAdminCredsModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowUserHintsModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
-              <label className="field-label" htmlFor="cred-admin-user">Admin Username</label>
+              <p className="shop-subtitle">{t.loginHintsNote}</p>
+              <label className="field-label" htmlFor="hint-admin-user">
+                {t.admin} {t.username}
+              </label>
               <input
-                id="cred-admin-user"
+                id="hint-admin-user"
                 className="input input-full"
                 type="text"
-                value={newAdminUser}
-                onChange={(e) => setNewAdminUser(e.target.value)}
+                value={hintAdminUser}
+                onChange={(e) => setHintAdminUser(e.target.value)}
+                required
               />
-              <label className="field-label" htmlFor="cred-admin-pass">New Admin Password (leave blank to keep)</label>
+              <label className="field-label" htmlFor="hint-emp-user">
+                {t.employee} {t.username}
+              </label>
               <input
-                id="cred-admin-pass"
-                className="input input-full"
-                type="password"
-                value={newAdminPass}
-                onChange={(e) => setNewAdminPass(e.target.value)}
-              />
-              <label className="field-label" htmlFor="cred-emp-user">Employee Username</label>
-              <input
-                id="cred-emp-user"
+                id="hint-emp-user"
                 className="input input-full"
                 type="text"
-                value={newEmpUser}
-                onChange={(e) => setNewEmpUser(e.target.value)}
-              />
-              <label className="field-label" htmlFor="cred-emp-pass">New Employee Password (leave blank to keep)</label>
-              <input
-                id="cred-emp-pass"
-                className="input input-full"
-                type="password"
-                value={newEmpPass}
-                onChange={(e) => setNewEmpPass(e.target.value)}
+                value={hintEmpUser}
+                onChange={(e) => setHintEmpUser(e.target.value)}
+                required
               />
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowAdminCredsModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowUserHintsModal(false)}
+                >
                   {t.cancel}
                 </button>
-                <button type="submit" className="btn btn-primary">{t.save}</button>
+                <button type="submit" className="btn btn-primary">
+                  {t.save}
+                </button>
               </div>
             </form>
           </div>
@@ -3156,23 +5407,41 @@ function SabinaShopApp() {
             <div className="modal-card modal-card--receipt" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <h2 className="modal-title">{t.cameraModalTitle}</h2>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowCameraModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowCameraModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
               {cameraError ? (
-                <div className="error-banner">{cameraError}</div>
+                <div className="error-banner" style={{ marginBottom: 0 }}>
+                  {cameraError}
+                </div>
               ) : (
                 <>
                   <div className="camera-preview-box">
-                    <video ref={cameraVideoRef} className="camera-video" autoPlay playsInline muted />
+                    <video
+                      ref={cameraVideoRef}
+                      className="camera-video"
+                      autoPlay
+                      playsInline
+                      muted
+                    />
                     <div className="camera-target-box" />
                   </div>
-                  <p className="shop-subtitle" style={{ marginTop: 6 }}>{t.cameraHint}</p>
+                  <p className="shop-subtitle" style={{ marginTop: 6 }}>
+                    {t.cameraHint}
+                  </p>
                 </>
               )}
               <div className="modal-footer">
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowCameraModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowCameraModal(false)}
+                >
                   {t.close}
                 </button>
               </div>
@@ -3186,15 +5455,51 @@ function SabinaShopApp() {
             {renderReceiptBody(lastCompletedSale)}
           </div>
         )}
+
+        {/* Printable Low-Stock Supplier List Target */}
+        <div id="sabina-printable-lowstock" className="sabina-print-only">
+          <h2 style={{ margin: '0 0 4px' }}>
+            {t.shopTitle} — {t.lowStockList}
+          </h2>
+          <p style={{ margin: '0 0 14px', fontSize: 13 }}>{new Date().toLocaleString()}</p>
+          <table className="inventory-table">
+            <thead>
+              <tr>
+                <th>{t.colItem}</th>
+                <th>{t.colInStock}</th>
+                <th>{t.colBuyQty}</th>
+                <th>{t.colEstCost}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dashboardStats.lowStockItems.map((p) => {
+                const cur = getInventoryRecord(p).stock;
+                const buyQty = Math.max(5 - cur, 5);
+                const cost = Number(getProductMeta(p).costPrice || 0);
+                return (
+                  <tr key={p.productId || p.id}>
+                    <td>
+                      <strong>{p.name}</strong>
+                    </td>
+                    <td>{cur}</td>
+                    <td>{buyQty}</td>
+                    <td>${(cost * buyQty).toFixed(2)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
     </>
   );
 }
 
+/** Root component wrapped with an Error Boundary to prevent blank-screen crashes. */
 export default function App() {
   return (
-    <AppErrorBoundary>
+    <ShopErrorBoundary>
       <SabinaShopApp />
-    </AppErrorBoundary>
+    </ShopErrorBoundary>
   );
 }
