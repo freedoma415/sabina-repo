@@ -1,8 +1,15 @@
 package com.example.InventoryService;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 
+/**
+ * Inventory stock entity persisted in MySQL (inventory_db).
+ * Tracks live stock, total units sold, supplier restocks, and customer returns
+ * separately
+ * so voids/returns never inflate restockedCount.
+ */
 @Entity
 public class InventoryItem {
 
@@ -16,6 +23,11 @@ public class InventoryItem {
     private int soldCount = 0;
 
     private int restockedCount = 0;
+
+    // Nullable Integer with SQL default 0 so Hibernate ddl-auto=update safely adds
+    // the column to existing rows
+    @Column(name = "returned_count", columnDefinition = "int default 0")
+    private Integer returnedCount = 0;
 
     public InventoryItem() {
     }
@@ -69,5 +81,14 @@ public class InventoryItem {
 
     public void setRestockedCount(int restockedCount) {
         this.restockedCount = restockedCount;
+    }
+
+    /** Null-safe getter so existing MySQL rows always return 0 instead of null. */
+    public int getReturnedCount() {
+        return returnedCount != null ? returnedCount : 0;
+    }
+
+    public void setReturnedCount(Integer returnedCount) {
+        this.returnedCount = returnedCount != null ? Math.max(0, returnedCount) : 0;
     }
 }

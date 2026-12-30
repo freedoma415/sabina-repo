@@ -1308,6 +1308,8 @@ const TRANSLATIONS = {
     costLabelShort: 'Cost',
     minUnit: 'min',
     itemsWord: 'items',
+    syncLocalBtn: 'Sync Local → MySQL',
+    syncingLocal: 'Syncing...',
   },
   ti: {
     brandPill: 'ኤሌክትሮኒክስን ኮስሜቲክስን',
@@ -1482,6 +1484,8 @@ const TRANSLATIONS = {
     costLabelShort: 'መግዝኢ',
     minUnit: 'ደቒቕ',
     itemsWord: 'ኣቑሑት',
+    syncLocalBtn: 'ሎካል → MySQL',
+    syncingLocal: 'ይዕቀብ ኣሎ...',
   },
 };
 
@@ -1857,6 +1861,9 @@ function SabinaShopApp() {
   const [salesHistory, setSalesHistory] = useState(() => safeReadJson(STORAGE_KEYS.SALES, []));
   const [writeOffLog, setWriteOffLog] = useState(() => safeReadJson(STORAGE_KEYS.WRITEOFFS, []));
   const [loading, setLoading] = useState(false);
+  const [migratingLocal, setMigratingLocal] = useState(false);
+  const [mysqlSalesSet, setMysqlSalesSet] = useState(() => new Set());
+  const [mysqlWriteOffSet, setMysqlWriteOffSet] = useState(() => new Set());
   const [toast, setToast] = useState(null);
 
   // ---------------------------------------------------------------------------
@@ -2089,7 +2096,17 @@ function SabinaShopApp() {
       const byPid = product.productId ? itemMeta[product.productId] : null;
       const byId = product.id != null ? itemMeta[String(product.id)] : null;
       const bySlug = itemMeta[toConsistentProductId(product.name)];
-      return byPid || byId || bySlug || {};
+      const local = byPid || byId || bySlug || {};
+      const dbHasCost = product.costPrice !== null && product.costPrice !== undefined && product.costPrice !== '';
+
+      // Prefer MySQL-persisted columns on Product, falling back to legacy localStorage until migrated
+      return {
+        category: product.category || local.category || '',
+        costPrice: dbHasCost ? Number(product.costPrice) : (local.costPrice ?? null),
+        expiryDate: product.expiryDate || local.expiryDate || '',
+        batchCode: product.batchCode || local.batchCode || '',
+        barcode: product.barcode || local.barcode || '',
+      };
     },
     [itemMeta]
   );
@@ -2112,7 +2129,14 @@ function SabinaShopApp() {
   const getInventoryRecord = useCallback(
     (product) => {
       if (!product) {
-        return { stock: 0, soldCount: 0, restockedCount: 0, productId: '', inInventory: false };
+        return {
+          stock: 0,
+          soldCount: 0,
+          restockedCount: 0,
+          returnedCount: 0,
+          productId: '',
+          inInventory: false,
+        };
       }
       const pid = product.productId || '';
       const idStr = product.id != null ? String(product.id) : '';
@@ -2132,6 +2156,7 @@ function SabinaShopApp() {
         stock: Math.max(0, Number(product.stock ?? product.quantity ?? 0)),
         soldCount: 0,
         restockedCount: 0,
+        returnedCount: 0,
         productId: pid || slug || idStr,
         productName: product.name || '',
         inInventory: false,
@@ -2140,17 +2165,36 @@ function SabinaShopApp() {
     [inventoryMap]
   );
 
+  /** Mirrors the live InventoryService stock count back onto ProductService (products.stock). */
+  const syncProductStock = useCallback(
+    async (productIdOrId, nextStock) => {
+      if (!productIdOrId || token === '' || isOfflineSession) return;
+      try {
+        await fetch(`${API_BASE}/api/products/${encodeURIComponent(productIdOrId)}/stock`, {
+          method: 'PUT',
+          headers: authHeaders(true),
+          body: JSON.stringify({ stock: Math.max(0, Math.round(Number(nextStock || 0))) }),
+        });
+      } catch {
+        // Non-fatal: InventoryService remains authoritative if ProductService is momentarily unavailable
+      }
+    },
+    [authHeaders, isOfflineSession, token]
+  );
+
   // ---------------------------------------------------------------------------
-  // Load Products & Inventory From Backend (Port 8082 Gateway)
+  // Load Products, Inventory, Receipts & Write-Offs From MySQL (Port 8082 Gateway)
   // ---------------------------------------------------------------------------
   const loadShopData = useCallback(
     async (notify = false) => {
       if (!token || isOfflineSession) return;
       setLoading(true);
       try {
-        const [prodRes, invRes] = await Promise.all([
+        const [prodRes, invRes, receiptsRes, writeOffsRes] = await Promise.all([
           fetch(`${API_BASE}/api/products`, { headers: authHeaders(false) }),
           fetch(`${API_BASE}/api/inventory/all`, { headers: authHeaders(false) }),
+          fetch(`${API_BASE}/api/orders/receipts`, { headers: authHeaders(false) }).catch(() => null),
+          fetch(`${API_BASE}/api/orders/writeoffs`, { headers: authHeaders(false) }).catch(() => null),
         ]);
 
         if (prodRes.status === 401 || invRes.status === 401) {
@@ -2179,6 +2223,7 @@ function SabinaShopApp() {
               stock: Math.max(0, Number(rec.stock ?? rec.quantity ?? 0)),
               soldCount: Number(rec.soldCount ?? 0),
               restockedCount: Number(rec.restockedCount ?? 0),
+              returnedCount: Number(rec.returnedCount ?? 0),
               productId: rec.productId || '',
               productName: rec.productName || '',
               inInventory: true,
@@ -2194,6 +2239,54 @@ function SabinaShopApp() {
         }
         setInventoryMap(nextMap);
 
+        // Auto-reconcile any existing products.stock rows that drifted from InventoryService
+        if (isAdmin && Object.keys(nextMap).length > 0) {
+          const reconciled = productList.map((p) => {
+            const pid = p.productId || '';
+            const slug = toConsistentProductId(p.name);
+            const invHit =
+              nextMap[pid] ||
+              nextMap[pid.toLowerCase()] ||
+              nextMap[String(p.id)] ||
+              nextMap[slug] ||
+              null;
+            if (invHit && Number(p.stock ?? 0) !== invHit.stock) {
+              syncProductStock(pid || String(p.id), invHit.stock);
+              return { ...p, stock: invHit.stock };
+            }
+            return p;
+          });
+          setProducts(reconciled);
+        }
+
+        // Merge MySQL receipts with any older unmigrated localStorage receipts (never drops local data)
+        if (receiptsRes && receiptsRes.ok) {
+          const dbReceipts = await receiptsRes.json();
+          if (Array.isArray(dbReceipts)) {
+            const dbNos = new Set(dbReceipts.map((r) => r.receiptNo));
+            setMysqlSalesSet(dbNos);
+            const localSales = safeReadJson(STORAGE_KEYS.SALES, []);
+            const unsyncedLocalSales = localSales.filter((s) => s?.receiptNo && !dbNos.has(s.receiptNo));
+            setSalesHistory([...dbReceipts, ...unsyncedLocalSales]);
+          }
+        }
+
+        // Merge MySQL write-offs with any older unmigrated localStorage write-offs
+        if (writeOffsRes && writeOffsRes.ok) {
+          const dbWriteOffs = await writeOffsRes.json();
+          if (Array.isArray(dbWriteOffs)) {
+            const dbKeys = new Set(
+              dbWriteOffs.map((w) => String(w.clientId || w.id))
+            );
+            setMysqlWriteOffSet(dbKeys);
+            const localWriteOffs = safeReadJson(STORAGE_KEYS.WRITEOFFS, []);
+            const unsyncedLocalWriteOffs = localWriteOffs.filter(
+              (w) => w && !dbKeys.has(String(w.clientId || w.id))
+            );
+            setWriteOffLog([...dbWriteOffs, ...unsyncedLocalWriteOffs]);
+          }
+        }
+
         if (notify) {
           showToast(`Synced ${productList.length} items from local MySQL.`);
         }
@@ -2206,7 +2299,7 @@ function SabinaShopApp() {
         setLoading(false);
       }
     },
-    [authHeaders, isOfflineSession, openReauthModal, showToast, t.signInAgain, token]
+    [authHeaders, isAdmin, isOfflineSession, openReauthModal, showToast, syncProductStock, t.signInAgain, token]
   );
 
   useEffect(() => {
@@ -2216,156 +2309,75 @@ function SabinaShopApp() {
   }, [token, isOfflineSession, loadShopData]);
 
   // ---------------------------------------------------------------------------
-  // Exact InventoryController.java Stock Adjustment Calls
-  //   - 'add'      -> POST /api/inventory/add (+qty, increments restockedCount)
-  //   - 'writeoff' -> POST /api/inventory/add (-qty, keeps soldCount clean)
-  //   - 'deduct'   -> POST /api/inventory/deduct (increments soldCount + Kafka)
+  // Authentication (Port 8082 Gateway -> /auth/login) & Inventory Sync Helpers
   // ---------------------------------------------------------------------------
-  const adjustInventoryStock = useCallback(
-    async (product, operation, rawQty) => {
-      const qty = Math.abs(parseInt(rawQty, 10));
-      if (Number.isNaN(qty) || qty <= 0) return true;
+  const authenticateWithGateway = async (rawUser, rawPass) => {
+    const trimmedUser = String(rawUser || '').trim();
+    const pass = String(rawPass || '');
+    if (!trimmedUser || !pass) {
+      throw new Error('Please enter both username and password.');
+    }
 
-      const inv = getInventoryRecord(product);
-      const pid =
-        inv.productId || product.productId || toConsistentProductId(product.name) || String(product.id);
-      const productName = product.name || pid;
-
-      if (operation === 'add') {
-        const res = await fetch(`${API_BASE}/api/inventory/add`, {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify({ productId: pid, productName, quantity: qty }),
-        });
-        if (res.status === 401) {
-          throw new Error('Unauthorized (401) — session expired.');
-        }
-        if (!res.ok) {
-          throw new Error(`Inventory add HTTP ${res.status}`);
-        }
-        return true;
-      }
-
-      // Seed missing InventoryItem row from Product.stock before deducting
-      if (!inv.inInventory && inv.stock > 0) {
-        await fetch(`${API_BASE}/api/inventory/add`, {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify({ productId: pid, productName, quantity: inv.stock }),
-        });
-      }
-
-      if (operation === 'writeoff') {
-        const res = await fetch(`${API_BASE}/api/inventory/add`, {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify({ productId: pid, productName, quantity: -qty }),
-        });
-        if (res.status === 401) {
-          throw new Error('Unauthorized (401) — session expired.');
-        }
-        if (!res.ok) {
-          throw new Error(`Inventory write-off HTTP ${res.status}`);
-        }
-        return true;
-      }
-
-      // Sale checkout deduction -> calls /api/inventory/deduct (boolean response)
-      const res = await fetch(`${API_BASE}/api/inventory/deduct`, {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({ productId: pid, productName, quantity: qty }),
-      });
-      if (res.status === 401) {
-        throw new Error('Unauthorized (401) — session expired.');
-      }
-      if (!res.ok) {
-        throw new Error(`Inventory deduct HTTP ${res.status}`);
-      }
-      const text = (await res.text()).trim().toLowerCase();
-      if (text === 'false') {
-        throw new Error(`Insufficient stock in InventoryService for "${productName}".`);
-      }
-      return true;
-    },
-    [authHeaders, getInventoryRecord]
-  );
-
-  // ---------------------------------------------------------------------------
-  // Authentication (Form-URLEncoded @RequestParam to /auth/login)
-  // ---------------------------------------------------------------------------
-  const executeAuthLogin = async (userVal, passVal) => {
-    const formBody = new URLSearchParams({
-      username: userVal,
-      password: passVal,
-    });
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: formBody.toString(),
+      body: new URLSearchParams({ username: trimmedUser, password: pass }).toString(),
     });
-    if (!res.ok) {
-      throw new Error(`Login rejected by AuthService (HTTP ${res.status}). Check your username/password.`);
-    }
-    const rawBody = await res.text();
-    let data = {};
-    try {
-      data = rawBody ? JSON.parse(rawBody) : {};
-    } catch {
-      data = {};
-    }
-    const headerAuth =
-      res.headers.get('Authorization') || res.headers.get('authorization') || '';
-    const rawTrimmed = rawBody.trim().replace(/^"|"$/g, '');
-    const jwt =
-      data.token ||
-      data.accessToken ||
-      data.access_token ||
-      data.jwt ||
-      (headerAuth ? headerAuth.replace(/^Bearer\s+/i, '').trim() : '') ||
-      (rawTrimmed.split('.').length === 3 ? rawTrimmed : '');
 
+    const rawText = await res.text();
+    if (res.status === 401) {
+      throw new Error('Invalid username or password.');
+    }
+    if (!res.ok) {
+      throw new Error(rawText?.trim() || `Login failed (HTTP ${res.status})`);
+    }
+
+    let jwt = rawText.trim().replace(/^"|"$/g, '');
+    if (jwt.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(jwt);
+        jwt = String(parsed.token || parsed.jwt || parsed.accessToken || '').trim();
+      } catch {
+        // Keep raw text if JSON parsing fails
+      }
+    }
     if (!jwt) {
-      throw new Error('AuthService responded OK, but no JWT token was returned.');
+      throw new Error('AuthService returned an empty token.');
     }
 
     const payload = decodeJwtPayload(jwt);
-    const resolvedRole = String(
-      data.role ||
-        payload?.role ||
-        payload?.roles?.[0] ||
-        (userVal.toLowerCase().includes('emp') ? 'EMPLOYEE' : 'ADMIN')
-    ).toUpperCase();
+    const claimRole = payload?.role || payload?.roles || payload?.authorities || '';
+    const resolvedRole = String(claimRole)
+      ? String(claimRole).toUpperCase().includes('ADMIN')
+        ? 'ADMIN'
+        : 'EMPLOYEE'
+      : trimmedUser.toLowerCase() === 'employee'
+      ? 'EMPLOYEE'
+      : 'ADMIN';
 
+    safeSetStorageItem(STORAGE_KEYS.TOKEN, jwt);
+    safeSetStorageItem(STORAGE_KEYS.USER, trimmedUser);
+    safeSetStorageItem(STORAGE_KEYS.ROLE, resolvedRole);
+
+    setToken(jwt);
+    setUsername(trimmedUser);
+    setRole(resolvedRole);
     return { jwt, resolvedRole };
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    const trimmedUser = loginUser.trim();
-    if (!trimmedUser || !loginPass) {
-      setLoginError('Please enter both username and password.');
-      return;
-    }
-
     setLoginLoading(true);
     setLoginError('');
     try {
-      const { jwt, resolvedRole } = await executeAuthLogin(trimmedUser, loginPass);
-      safeSetStorageItem(STORAGE_KEYS.TOKEN, jwt);
-      safeSetStorageItem(STORAGE_KEYS.USER, trimmedUser);
-      safeSetStorageItem(STORAGE_KEYS.ROLE, resolvedRole);
-      setToken(jwt);
-      setUsername(trimmedUser);
-      setRole(resolvedRole);
+      await authenticateWithGateway(loginUser, loginPass);
       setLoginPass('');
       setActivePage('main');
-      setMainTab('inventory');
     } catch (err) {
       setLoginError(
-        err?.message?.includes('Failed to fetch')
-          ? `Cannot reach AuthService at ${API_BASE}. Make sure Docker containers are running.`
-          : err?.message || 'Unable to sign in.'
+        err?.message === 'Failed to fetch'
+          ? `Cannot reach API Gateway at ${API_BASE}. Make sure Docker services are running.`
+          : err?.message || 'Sign in failed.'
       );
     } finally {
       setLoginLoading(false);
@@ -2374,55 +2386,34 @@ function SabinaShopApp() {
 
   const handleReauthSubmit = async (e) => {
     e.preventDefault();
-    const trimmedUser = reauthUser.trim();
-    if (!trimmedUser || !reauthPass) {
-      setReauthError('Please enter both username and password.');
-      return;
-    }
     setReauthLoading(true);
     setReauthError('');
     try {
-      const { jwt, resolvedRole } = await executeAuthLogin(trimmedUser, reauthPass);
-      safeSetStorageItem(STORAGE_KEYS.TOKEN, jwt);
-      safeSetStorageItem(STORAGE_KEYS.USER, trimmedUser);
-      safeSetStorageItem(STORAGE_KEYS.ROLE, resolvedRole);
-      setToken(jwt);
-      setUsername(trimmedUser);
-      setRole(resolvedRole);
-      setShowReauthModal(false);
+      await authenticateWithGateway(reauthUser, reauthPass);
       setReauthPass('');
+      setShowReauthModal(false);
       showToast('Session refreshed — your Cash Cart is intact.');
     } catch (err) {
-      setReauthError(
-        err?.message?.includes('Failed to fetch')
-          ? `Cannot reach AuthService (${API_BASE}). Verify Docker containers are running.`
-          : err?.message || 'Unable to refresh session.'
-      );
+      setReauthError(err?.message || 'Sign in failed.');
     } finally {
       setReauthLoading(false);
     }
   };
 
   const handleSignOut = () => {
-    setShowCameraModal(false);
-    setShowReauthModal(false);
-    setShowLowStockModal(false);
-    setShowReceiptModal(false);
-    setShowUserHintsModal(false);
-    setStockModalProduct(null);
-    setActivePage('main');
-    setMainTab('inventory');
-    setEditingId(null);
-    setEditingProduct(null);
-    setConfirmDeleteId(null);
-    setCartPulse(false);
-    setToken('');
-    setCart([]);
-    setProducts([]);
-    setInventoryMap({});
     safeRemoveStorageItem(STORAGE_KEYS.TOKEN);
     safeRemoveStorageItem(STORAGE_KEYS.USER);
     safeRemoveStorageItem(STORAGE_KEYS.ROLE);
+    setToken('');
+    setUsername('');
+    setRole('ADMIN');
+    setProducts([]);
+    setInventoryMap({});
+    setCart([]);
+    setActivePage('main');
+    setLoginPass('');
+    setLoginError('');
+    setShowReauthModal(false);
   };
 
   const handleSaveUserHints = (e) => {
@@ -2433,15 +2424,263 @@ function SabinaShopApp() {
     };
     safeWriteJson(STORAGE_KEYS.LOCAL_USER_HINTS, nextHints);
     setShowUserHintsModal(false);
-    showToast('Updated login quick-fill username hints.');
+    showToast('Updated login screen username hints.');
+  };
+
+  /**
+   * Adjusts InventoryService stock via InventoryController.java endpoints:
+   * - 'add'      -> POST /api/inventory/add (+qty, increments restockedCount)
+   * - 'writeoff' -> POST /api/inventory/add (-qty, leaves soldCount & restockedCount untouched)
+   * - 'return'   -> POST /api/inventory/return (+stock, -soldCount, +returnedCount, restockedCount unchanged)
+   * - 'deduct'   -> POST /api/inventory/deduct (seeds older Product-only rows first if missing)
+   */
+  const adjustInventoryStock = async (product, mode, qty) => {
+    const rec = getInventoryRecord(product);
+    const pid = rec.productId || product.productId || toConsistentProductId(product.name) || String(product.id);
+    const pname = product.name || rec.productName || pid;
+    const amount = Math.abs(Number(qty || 0));
+
+    if (mode === 'return') {
+      const res = await fetch(`${API_BASE}/api/inventory/return`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ productId: pid, productName: pname, quantity: amount }),
+      });
+      if (res.status === 401) {
+        throw new Error('Unauthorized (401) — session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        throw new Error(`Inventory /return HTTP ${res.status}`);
+      }
+      const invJson = await res.json().catch(() => null);
+      const returnedStock = invJson?.stock ?? invJson?.quantity;
+      const nextStock =
+        returnedStock !== undefined && returnedStock !== null && !Number.isNaN(Number(returnedStock))
+          ? Math.max(0, Math.round(Number(returnedStock)))
+          : Math.max(0, rec.stock + amount);
+      await syncProductStock(pid, nextStock);
+      return invJson;
+    }
+
+    if (mode === 'add' || mode === 'writeoff') {
+      const signedQty = mode === 'writeoff' ? -amount : amount;
+      const res = await fetch(`${API_BASE}/api/inventory/add`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ productId: pid, productName: pname, quantity: signedQty }),
+      });
+      if (res.status === 401) {
+        throw new Error('Unauthorized (401) — session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        throw new Error(`Inventory /add HTTP ${res.status}`);
+      }
+      const invJson = await res.json().catch(() => null);
+      const returnedStock = invJson?.stock ?? invJson?.quantity;
+      const nextStock =
+        returnedStock !== undefined && returnedStock !== null && !Number.isNaN(Number(returnedStock))
+          ? Math.max(0, Math.round(Number(returnedStock)))
+          : rec.inInventory
+          ? Math.max(0, rec.stock + signedQty)
+          : Math.max(0, signedQty);
+      await syncProductStock(pid, nextStock);
+      return invJson;
+    }
+
+    // Seed InventoryService first if an older product existed only in ProductService
+    if (!rec.inInventory && rec.stock > 0) {
+      const seedRes = await fetch(`${API_BASE}/api/inventory/add`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ productId: pid, productName: pname, quantity: rec.stock }),
+      });
+      if (!seedRes.ok) {
+        throw new Error(`Inventory seed HTTP ${seedRes.status}`);
+      }
+    }
+
+    const res = await fetch(`${API_BASE}/api/inventory/deduct`, {
+      method: 'POST',
+      headers: authHeaders(true),
+      body: JSON.stringify({ productId: pid, productName: pname, quantity: amount }),
+    });
+    if (res.status === 401) {
+      throw new Error('Unauthorized (401) — session expired. Please sign in again.');
+    }
+    if (!res.ok) {
+      throw new Error(`Inventory /deduct HTTP ${res.status}`);
+    }
+    const ok = await res.json();
+    if (ok === false) {
+      throw new Error(`Insufficient stock in InventoryService for "${pname}".`);
+    }
+    await syncProductStock(pid, Math.max(0, rec.stock - amount));
+    return ok;
   };
 
   // ---------------------------------------------------------------------------
-  // Product CRUD (Add, Edit, Delete)
+  // Product CRUD (Add, Edit, Delete) — Persisted Directly in MySQL
   // ---------------------------------------------------------------------------
   const saveMetaMap = (nextMeta) => {
     setItemMeta(nextMeta);
     safeWriteJson(STORAGE_KEYS.META, nextMeta);
+  };
+
+  /** Counts legacy browser-only metadata, receipts, or write-offs not yet saved in MySQL. */
+  const unsyncedLocalCount = useMemo(() => {
+    let count = 0;
+    products.forEach((p) => {
+      const pid = p.productId || String(p.id);
+      const local = itemMeta[pid] || itemMeta[String(p.id)] || itemMeta[toConsistentProductId(p.name)];
+      if (!local) return;
+      const needsBarcode = Boolean(local.barcode && !p.barcode);
+      const needsCost =
+        local.costPrice != null &&
+        !Number.isNaN(Number(local.costPrice)) &&
+        (p.costPrice === null || p.costPrice === undefined);
+      const needsExpiry = Boolean(local.expiryDate && !p.expiryDate);
+      const needsBatch = Boolean(local.batchCode && !p.batchCode);
+      const needsCategory = Boolean(local.category && local.category !== p.category);
+      if (needsBarcode || needsCost || needsExpiry || needsBatch || needsCategory) {
+        count += 1;
+      }
+    });
+    const localSales = safeReadJson(STORAGE_KEYS.SALES, []);
+    localSales.forEach((s) => {
+      if (s?.receiptNo && !mysqlSalesSet.has(s.receiptNo)) count += 1;
+    });
+    const localWriteOffs = safeReadJson(STORAGE_KEYS.WRITEOFFS, []);
+    localWriteOffs.forEach((w) => {
+      if (w && !mysqlWriteOffSet.has(String(w.clientId || w.id))) count += 1;
+    });
+    return count;
+  }, [products, itemMeta, mysqlSalesSet, mysqlWriteOffSet]);
+
+  /** One-click idempotent migration: pushes existing Chrome localStorage data into MySQL. */
+  const handleMigrateLocalToMysql = async () => {
+    if (!isAdmin || migratingLocal) return;
+    setMigratingLocal(true);
+    let syncedProducts = 0;
+    let syncedReceipts = 0;
+    let syncedWriteOffs = 0;
+    let failures = 0;
+
+    try {
+      // 1. Push product metadata (barcode, category, costPrice, expiryDate, batchCode) to ProductService
+      for (const p of products) {
+        const pid = p.productId || String(p.id);
+        const local = itemMeta[pid] || itemMeta[String(p.id)] || itemMeta[toConsistentProductId(p.name)];
+        if (!local) continue;
+
+        const mergedCategory = p.category || local.category || 'Electronics';
+        const mergedCost =
+          p.costPrice !== null && p.costPrice !== undefined
+            ? Number(p.costPrice)
+            : local.costPrice != null && !Number.isNaN(Number(local.costPrice))
+            ? Number(local.costPrice)
+            : null;
+        const mergedBarcode = p.barcode || local.barcode || null;
+        const mergedExpiry =
+          mergedCategory === 'Cosmetics' ? p.expiryDate || local.expiryDate || null : null;
+        const mergedBatch =
+          mergedCategory === 'Cosmetics' ? p.batchCode || local.batchCode || null : null;
+
+        const changed =
+          mergedCategory !== p.category ||
+          mergedCost !== (p.costPrice ?? null) ||
+          mergedBarcode !== (p.barcode ?? null) ||
+          mergedExpiry !== (p.expiryDate ?? null) ||
+          mergedBatch !== (p.batchCode ?? null);
+
+        if (!changed) continue;
+        try {
+          const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(pid)}`, {
+            method: 'PUT',
+            headers: authHeaders(true),
+            body: JSON.stringify({
+              name: p.name,
+              price: Number(p.price || 0),
+              category: mergedCategory,
+              costPrice: mergedCost,
+              expiryDate: mergedExpiry,
+              batchCode: mergedBatch,
+              barcode: mergedBarcode,
+            }),
+          });
+          if (res.ok) syncedProducts += 1;
+          else failures += 1;
+        } catch {
+          failures += 1;
+        }
+      }
+
+      // 2. Push local receipts (oldest first so MySQL IDs stay chronological) to OrderService
+      const localSales = safeReadJson(STORAGE_KEYS.SALES, []);
+      const unsyncedSales = [...localSales]
+        .reverse()
+        .filter((s) => s?.receiptNo && !mysqlSalesSet.has(s.receiptNo));
+      for (const sale of unsyncedSales) {
+        try {
+          const res = await fetch(`${API_BASE}/api/orders/receipts`, {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify(sale),
+          });
+          if (res.ok) syncedReceipts += 1;
+          else failures += 1;
+        } catch {
+          failures += 1;
+        }
+      }
+
+      // 3. Push local write-offs to OrderService
+      const localWriteOffs = safeReadJson(STORAGE_KEYS.WRITEOFFS, []);
+      const unsyncedWriteOffs = [...localWriteOffs]
+        .reverse()
+        .filter((w) => w && !mysqlWriteOffSet.has(String(w.clientId || w.id)));
+      for (const wo of unsyncedWriteOffs) {
+        try {
+          const res = await fetch(`${API_BASE}/api/orders/writeoffs`, {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify({
+              clientId: String(wo.clientId || wo.id),
+              isoDate: wo.isoDate || '',
+              timestamp: wo.timestamp || '',
+              productId: wo.productId || '',
+              productName: wo.productName,
+              qty: Number(wo.qty || 1),
+              reason: wo.reason || 'Damaged',
+              costLoss: Number(wo.costLoss || 0),
+              recordedBy: wo.recordedBy || username || 'Admin',
+            }),
+          });
+          if (res.ok) syncedWriteOffs += 1;
+          else failures += 1;
+        } catch {
+          failures += 1;
+        }
+      }
+
+      await loadShopData(false);
+
+      if (failures > 0) {
+        showToast(
+          `Synced ${syncedProducts} items, ${syncedReceipts} receipts, ${syncedWriteOffs} write-offs (${failures} skipped/failed).`,
+          true
+        );
+      } else {
+        // Clear legacy local caches only after a 100% clean MySQL sync
+        saveMetaMap({});
+        safeRemoveStorageItem(STORAGE_KEYS.SALES);
+        safeRemoveStorageItem(STORAGE_KEYS.WRITEOFFS);
+        showToast(
+          `Migration complete! Saved ${syncedProducts} items, ${syncedReceipts} receipts, and ${syncedWriteOffs} write-offs into MySQL.`
+        );
+      }
+    } finally {
+      setMigratingLocal(false);
+    }
   };
 
   const handleAddItem = async (e) => {
@@ -2471,7 +2710,7 @@ function SabinaShopApp() {
     }
 
     try {
-      // Send `stock` (matches Product.java field name, not `quantity`)
+      // Send all product fields + metadata directly to MySQL ProductService
       const prodRes = await fetch(`${API_BASE}/api/products`, {
         method: 'POST',
         headers: authHeaders(true),
@@ -2479,6 +2718,11 @@ function SabinaShopApp() {
           name: trimmedName,
           price: parsedPrice,
           stock: parsedQty,
+          category: newCategory,
+          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
+          expiryDate: newCategory === 'Cosmetics' && newExpiryDate ? newExpiryDate : null,
+          batchCode: newCategory === 'Cosmetics' && newBatchCode.trim() ? newBatchCode.trim() : null,
+          barcode: trimmedBarcode || null,
         }),
       });
 
@@ -2487,6 +2731,13 @@ function SabinaShopApp() {
           label: t.signInAgain,
           onClick: openReauthModal,
         });
+        return;
+      }
+
+      if (prodRes.status === 409) {
+        const conflict = await prodRes.json().catch(() => ({}));
+        playScanBeep('error');
+        showToast(conflict.error || `Barcode "${trimmedBarcode}" is already registered.`, true);
         return;
       }
 
@@ -2508,18 +2759,6 @@ function SabinaShopApp() {
       } catch (invErr) {
         invFailedMsg = invErr?.message || 'Inventory sync failed';
       }
-
-      const updatedMeta = {
-        ...itemMeta,
-        [savedPid]: {
-          category: newCategory,
-          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
-          expiryDate: newCategory === 'Cosmetics' ? newExpiryDate : '',
-          batchCode: newCategory === 'Cosmetics' ? newBatchCode.trim() : '',
-          barcode: trimmedBarcode,
-        },
-      };
-      saveMetaMap(updatedMeta);
 
       // Reset form fields and return to dashboard
       setNewName('');
@@ -2602,6 +2841,11 @@ function SabinaShopApp() {
         body: JSON.stringify({
           name: trimmedName,
           price: parsedPrice,
+          category: editCategory,
+          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
+          expiryDate: editCategory === 'Cosmetics' && editExpiryDate ? editExpiryDate : null,
+          batchCode: editCategory === 'Cosmetics' && editBatchCode.trim() ? editBatchCode.trim() : null,
+          barcode: trimmedBarcode || null,
         }),
       });
       if (res.status === 401) {
@@ -2611,21 +2855,22 @@ function SabinaShopApp() {
         });
         return;
       }
+      if (res.status === 409) {
+        const conflict = await res.json().catch(() => ({}));
+        playScanBeep('error');
+        showToast(conflict.error || `Barcode "${trimmedBarcode}" is already in use.`, true);
+        return;
+      }
       if (!res.ok) {
         throw new Error(`Update HTTP ${res.status}`);
       }
 
-      const updatedMeta = {
-        ...itemMeta,
-        [pid]: {
-          category: editCategory,
-          costPrice: parsedCost != null && !Number.isNaN(parsedCost) ? parsedCost : null,
-          expiryDate: editCategory === 'Cosmetics' ? editExpiryDate : '',
-          batchCode: editCategory === 'Cosmetics' ? editBatchCode.trim() : '',
-          barcode: trimmedBarcode,
-        },
-      };
-      saveMetaMap(updatedMeta);
+      // Remove any stale legacy localStorage override for this product now that MySQL holds the truth
+      if (itemMeta[pid]) {
+        const updatedMeta = { ...itemMeta };
+        delete updatedMeta[pid];
+        saveMetaMap(updatedMeta);
+      }
 
       setEditingId(null);
       setEditingProduct(null);
@@ -2723,17 +2968,40 @@ function SabinaShopApp() {
         const now = new Date();
         const entry = {
           id: `wo-${now.getTime()}`,
+          clientId: `wo-${now.getTime()}`,
           isoDate: getLocalDateKey(now),
           timestamp: now.toLocaleString(),
+          productId: stockModalProduct.productId || String(stockModalProduct.id),
           productName: stockModalProduct.name,
           qty,
           reason: stockModalReason,
           costLoss: unitCost * qty,
+          recordedBy: username || 'Admin',
         };
-        const nextLog = [entry, ...writeOffLog].slice(0, 200);
-        setWriteOffLog(nextLog);
-        safeWriteJson(STORAGE_KEYS.WRITEOFFS, nextLog);
-        showToast(`Logged write-off: -${qty} ${stockModalProduct.name} (${stockModalReason}).`);
+
+        let savedToMysql = false;
+        try {
+          const woRes = await fetch(`${API_BASE}/api/orders/writeoffs`, {
+            method: 'POST',
+            headers: authHeaders(true),
+            body: JSON.stringify(entry),
+          });
+          savedToMysql = woRes.ok;
+        } catch {
+          savedToMysql = false;
+        }
+
+        if (!savedToMysql) {
+          const nextLog = [entry, ...writeOffLog].slice(0, 200);
+          setWriteOffLog(nextLog);
+          safeWriteJson(STORAGE_KEYS.WRITEOFFS, nextLog);
+        }
+        showToast(
+          savedToMysql
+            ? `Logged write-off in MySQL: -${qty} ${stockModalProduct.name} (${stockModalReason}).`
+            : `Logged write-off locally: -${qty} ${stockModalProduct.name} (click Sync Local → MySQL once OrderService is updated).`,
+          !savedToMysql
+        );
       }
 
       setStockModalProduct(null);
@@ -2961,16 +3229,36 @@ function SabinaShopApp() {
         voided: false,
       };
 
-      const nextSales = [sale, ...salesHistory].slice(0, 300);
-      setSalesHistory(nextSales);
-      safeWriteJson(STORAGE_KEYS.SALES, nextSales);
+      // Save full cash receipt permanently into MySQL via OrderService
+      let savedToMysql = false;
+      try {
+        const orderRes = await fetch(`${API_BASE}/api/orders/receipts`, {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify(sale),
+        });
+        savedToMysql = orderRes.ok;
+      } catch {
+        savedToMysql = false;
+      }
+
+      if (!savedToMysql) {
+        const nextSales = [sale, ...salesHistory].slice(0, 300);
+        setSalesHistory(nextSales);
+        safeWriteJson(STORAGE_KEYS.SALES, nextSales);
+      }
 
       handleClearCart();
       setActivePage('main');
       setLastCompletedSale(sale);
       setPrintMode('receipt');
       setShowReceiptModal(true);
-      showToast(`Sale ${sale.receiptNo} completed ($${sale.total.toFixed(2)}).`);
+      showToast(
+        savedToMysql
+          ? `Sale ${sale.receiptNo} saved to MySQL ($${sale.total.toFixed(2)}).`
+          : `Sale ${sale.receiptNo} completed ($${sale.total.toFixed(2)}), cached locally — click Sync Local → MySQL once OrderService is rebuilt.`,
+        !savedToMysql
+      );
       await loadShopData(false);
     } catch (err) {
       showToast(`Checkout failed: ${err?.message || 'Backend error'}`, true);
@@ -2985,15 +3273,31 @@ function SabinaShopApp() {
           (p) => (p.productId || String(p.id)) === si.pid || normalizeName(p.name) === normalizeName(si.name)
         );
         if (match) {
-          await adjustInventoryStock(match, 'add', si.quantity);
+          await adjustInventoryStock(match, 'return', si.quantity);
         }
       }
 
-      const nextSales = salesHistory.map((s) =>
-        s.receiptNo === sale.receiptNo ? { ...s, voided: true } : s
-      );
-      setSalesHistory(nextSales);
-      safeWriteJson(STORAGE_KEYS.SALES, nextSales);
+      // Persist voided=true in MySQL OrderService (fall back to updating local cache if unmigrated)
+      try {
+        await fetch(
+          `${API_BASE}/api/orders/receipts/${encodeURIComponent(sale.receiptNo)}/void`,
+          {
+            method: 'POST',
+            headers: authHeaders(false),
+          }
+        );
+      } catch {
+        // Non-fatal if receipt only existed in localStorage
+      }
+
+      const localSales = safeReadJson(STORAGE_KEYS.SALES, []);
+      if (localSales.some((s) => s.receiptNo === sale.receiptNo)) {
+        safeWriteJson(
+          STORAGE_KEYS.SALES,
+          localSales.map((s) => (s.receiptNo === sale.receiptNo ? { ...s, voided: true } : s))
+        );
+      }
+
       showToast(`Voided receipt ${sale.receiptNo} and restored stock.`);
       await loadShopData(false);
     } catch (err) {
@@ -3573,6 +3877,7 @@ function SabinaShopApp() {
                 onClick={() => {
                   setLoginRoleTab('admin');
                   setLoginUser(getLocalUserHints().adminUsername || 'Fridom');
+                  setLoginPass('');
                   setLoginError('');
                 }}
               >
@@ -3584,6 +3889,7 @@ function SabinaShopApp() {
                 onClick={() => {
                   setLoginRoleTab('employee');
                   setLoginUser(getLocalUserHints().employeeUsername || 'employee');
+                  setLoginPass('');
                   setLoginError('');
                 }}
               >
@@ -3697,6 +4003,18 @@ function SabinaShopApp() {
               >
                 {t.lowStockList} ({dashboardStats.lowStockItems.length})
               </button>
+              {isAdmin && unsyncedLocalCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-success"
+                  disabled={migratingLocal}
+                  onClick={handleMigrateLocalToMysql}
+                >
+                  {migratingLocal
+                    ? t.syncingLocal
+                    : `${t.syncLocalBtn} (${unsyncedLocalCount})`}
+                </button>
+              )}
               {isAdmin && (
                 <button
                   type="button"
