@@ -57,7 +57,7 @@ services:
 
   eureka-server:
     build:
-      context: ./eureka-server
+      context: ./EurekaServer
       dockerfile: ../Dockerfile.java
     image: sabina-eureka:latest
     container_name: sabina-eureka
