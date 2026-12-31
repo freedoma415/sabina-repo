@@ -4,7 +4,10 @@ import React, { Component, useCallback, useEffect, useMemo, useRef, useState } f
 // CONFIGURATION & STORAGE CONSTANTS
 // =============================================================================
 // Points to API Gateway on port 8082 by default (override via REACT_APP_API_URL).
-const API_BASE = (process.env.REACT_APP_API_URL || 'http://localhost:8082').replace(/\/+$/, '');
+const API_BASE = (
+  (typeof process !== 'undefined' && process.env && process.env.REACT_APP_API_URL) ||
+  'http://localhost:8082'
+).replace(/\/+$/, '');
 
 // Browser localStorage keys used for offline metadata, receipts, held carts, and UI prefs.
 const STORAGE_KEYS = {
@@ -1545,6 +1548,53 @@ function safeWriteJson(key, value) {
 /** Normalizes text for case-insensitive matching. */
 function normalizeName(str) {
   return String(str ?? '').trim().toLowerCase();
+}
+
+/**
+ * Normalizes barcode strings and matches across different scanners/cameras:
+ * 1. Exact match (case-insensitive)
+ * 2. Leading zeros stripped/added (e.g., 12-digit UPC-A <-> 13-digit EAN-13)
+ * 3. Check-digit trimmed (12 vs. 13 digits when the first 12 digits match)
+ */
+function findProductBySmartBarcode(productList, rawCode, getBarcodeFn) {
+  const code = String(rawCode ?? '').trim();
+  if (!code || !Array.isArray(productList)) return null;
+
+  const lower = code.toLowerCase();
+  const digitsOnly = /^\d+$/.test(code);
+  const stripZeros = (s) => s.replace(/^0+/, '') || '0';
+
+  // 1. Exact match (always takes priority)
+  const exact = productList.find((p) => normalizeName(getBarcodeFn(p)) === lower);
+  if (exact) return exact;
+
+  if (!digitsOnly) return null;
+
+  const codeNoZeros = stripZeros(code);
+  const codePadded13 = code.length === 12 ? `0${code}` : code;
+  const codeTrimmed12 = code.length === 13 ? code.slice(0, 12) : code;
+
+  // 2. Leading-zero difference (UPC-A 12-digit <-> EAN-13 13-digit)
+  const zeroMatch = productList.find((p) => {
+    const b = String(getBarcodeFn(p) ?? '').trim();
+    if (!b || !/^\d+$/.test(b)) return false;
+    return stripZeros(b) === codeNoZeros || b === codePadded13 || (b.length === 12 && `0${b}` === code);
+  });
+  if (zeroMatch) return zeroMatch;
+
+  // 3. Check-digit trimmed (12 vs. 13 digits when the first 12 digits match)
+  if (code.length === 12 || code.length === 13) {
+    return (
+      productList.find((p) => {
+        const b = String(getBarcodeFn(p) ?? '').trim();
+        if (!b || !/^\d+$/.test(b)) return false;
+        const bTrimmed12 = b.length === 13 ? b.slice(0, 12) : b;
+        return (b.length === 12 || b.length === 13) && bTrimmed12 === codeTrimmed12;
+      }) || null
+    );
+  }
+
+  return null;
 }
 
 /**
@@ -3313,8 +3363,10 @@ function SabinaShopApp() {
       const code = String(rawCode || '').trim();
       if (!code) return;
 
-      const matchedProduct = products.find(
-        (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === normalizeName(code)
+      const matchedProduct = findProductBySmartBarcode(
+        products,
+        code,
+        (p) => getProductMeta(p).barcode || p.barcode
       );
 
       // Context-aware mode: auto-register while on Add Item or Edit Item page
@@ -5135,9 +5187,10 @@ function SabinaShopApp() {
                           onChange={(e) => setSearchTerm(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && searchTerm.trim()) {
-                              const norm = normalizeName(searchTerm);
-                              const exactMatch = products.find(
-                                (p) => normalizeName(getProductMeta(p).barcode || p.barcode) === norm
+                              const exactMatch = findProductBySmartBarcode(
+                                products,
+                                searchTerm.trim(),
+                                (p) => getProductMeta(p).barcode || p.barcode
                               );
                               if (exactMatch) {
                                 e.preventDefault();
