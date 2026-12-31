@@ -3013,11 +3013,9 @@ function SabinaShopApp() {
         await adjustInventoryStock(stockModalProduct, 'add', qty);
         showToast(`Restocked +${qty} ${stockModalProduct.name}.`);
       } else {
-        await adjustInventoryStock(stockModalProduct, 'writeoff', qty);
         const unitCost = Number(getProductMeta(stockModalProduct).costPrice || 0);
         const now = new Date();
         const entry = {
-          id: `wo-${now.getTime()}`,
           clientId: `wo-${now.getTime()}`,
           isoDate: getLocalDateKey(now),
           timestamp: now.toLocaleString(),
@@ -3029,28 +3027,30 @@ function SabinaShopApp() {
           recordedBy: username || 'Admin',
         };
 
-        let savedToMysql = false;
-        try {
-          const woRes = await fetch(`${API_BASE}/api/orders/writeoffs`, {
-            method: 'POST',
-            headers: authHeaders(true),
-            body: JSON.stringify(entry),
+        // Always persist write-offs straight to MySQL BEFORE deducting stock.
+        // Never fall back silently to browser localStorage.
+        const woRes = await fetch(`${API_BASE}/api/orders/writeoffs`, {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify(entry),
+        });
+        if (woRes.status === 401) {
+          showToast('Unauthorized (401) — session expired. Sign in again to log write-off.', true, {
+            label: t.signInAgain,
+            onClick: openReauthModal,
           });
-          savedToMysql = woRes.ok;
-        } catch {
-          savedToMysql = false;
+          return;
+        }
+        if (!woRes.ok) {
+          const errText = await woRes.text().catch(() => '');
+          throw new Error(
+            `MySQL write-off save failed (HTTP ${woRes.status})${errText ? `: ${errText}` : ''}`
+          );
         }
 
-        if (!savedToMysql) {
-          const nextLog = [entry, ...writeOffLog].slice(0, 200);
-          setWriteOffLog(nextLog);
-          safeWriteJson(STORAGE_KEYS.WRITEOFFS, nextLog);
-        }
+        await adjustInventoryStock(stockModalProduct, 'writeoff', qty);
         showToast(
-          savedToMysql
-            ? `Logged write-off in MySQL: -${qty} ${stockModalProduct.name} (${stockModalReason}).`
-            : `Logged write-off locally: -${qty} ${stockModalProduct.name} (click Sync Local → MySQL once OrderService is updated).`,
-          !savedToMysql
+          `Logged write-off in MySQL: -${qty} ${stockModalProduct.name} (${stockModalReason}).`
         );
       }
 
