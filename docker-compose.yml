@@ -155,7 +155,7 @@ services:
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
       SPRING_CONFIG_LOCATION: optional:file:/empty/
-      SPRING_APPLICATION_NAME: PRODUCT-SERVICE
+      SPRING_APPLICATION_NAME: Product
       SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
       SPRING_CLOUD_CONFIG_OVERRIDE_SYSTEM_PROPERTIES: "false"
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
