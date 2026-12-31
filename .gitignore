@@ -11,3 +11,5 @@ Backups/
 
 .tmp-*
 *.tar*
+.env
+*.env
