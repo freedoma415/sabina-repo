@@ -53,8 +53,11 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
 
         String path = exchange.getRequest().getURI().getPath();
 
-        // 2. Public Door (exact login route only)
-        if ("/auth/login".equals(path) || "/auth/login/".equals(path)) {
+        // 2. Public Door (login and offline recovery-key password reset)
+        if ("/auth/login".equals(path)
+                || "/auth/login/".equals(path)
+                || "/auth/reset-password".equals(path)
+                || "/auth/reset-password/".equals(path)) {
             return chain.filter(exchange);
         }
 
@@ -151,6 +154,11 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
                     || HttpMethod.DELETE.equals(method);
         }
 
+        // Auth account management (Admin-only password updates & account listing)
+        if (path.equals("/auth/accounts") || path.equals("/auth/change-password")) {
+            return true;
+        }
+
         return false;
     }
 
@@ -169,7 +177,7 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
             if (decoded.length >= 32) {
                 return Keys.hmacShaKeyFor(decoded);
             }
-        } catch (IllegalArgumentException ignored) {
+        } catch (RuntimeException ignored) {
             // Non-Base64 passphrase: fall back to SHA-256 derivation below
         }
 

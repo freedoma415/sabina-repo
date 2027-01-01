@@ -69,7 +69,7 @@ public class JwtService {
             if (decoded.length >= 32) {
                 return Keys.hmacShaKeyFor(decoded);
             }
-        } catch (IllegalArgumentException ignored) {
+        } catch (RuntimeException ignored) {
             // Non-Base64 passphrase: fall back to SHA-256 derivation below
         }
 

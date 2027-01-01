@@ -1,4 +1,5 @@
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ChangePasswordModal from './ChangePasswordModal';
 
 // =============================================================================
 // CONFIGURATION & STORAGE CONSTANTS
@@ -1893,6 +1894,7 @@ function SabinaShopApp() {
   // ---------------------------------------------------------------------------
   const [lang, setLang] = useState(() => safeGetStorageItem(STORAGE_KEYS.LANG, 'en'));
   const [token, setToken] = useState(() => safeGetStorageItem(STORAGE_KEYS.TOKEN, ''));
+  const [showForgotModal, setShowForgotModal] = useState(false);
   const [username, setUsername] = useState(() => safeGetStorageItem(STORAGE_KEYS.USER, ''));
   const [role, setRole] = useState(() => safeGetStorageItem(STORAGE_KEYS.ROLE, 'ADMIN'));
 
@@ -3988,12 +3990,39 @@ function SabinaShopApp() {
               {loginLoading ? t.signingIn : t.signIn}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowForgotModal(true)}
+              style={{
+                marginTop: 10,
+                background: 'transparent',
+                border: 'none',
+                color: '#2563eb',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                alignSelf: 'center',
+                textDecoration: 'underline',
+              }}
+            >
+              Forgot Password?
+            </button>
+
             <div className="login-footer-note">
               <span>{t.offlineReady}</span>
               <span>{t.mysqlSync}</span>
             </div>
             <div className="login-copyright">{t.copyright}</div>
           </form>
+
+          {showForgotModal && (
+            <ChangePasswordModal
+              isOpen={showForgotModal}
+              apiBase={API_BASE}
+              mode="forgot"
+              onClose={() => setShowForgotModal(false)}
+            />
+          )}
         </div>
       </>
     );

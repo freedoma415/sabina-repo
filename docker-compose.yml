@@ -1,12 +1,6 @@
-# Sabina Shop — Full Offline Microservices Stack (10 Containers)
-# - Zookeeper-free KRaft Kafka
-# - JVM memory caps (-Xms64m -Xmx256m) for smooth 8-16 GB Windows laptop runs
-# - Real Docker healthchecks for MySQL, Kafka, Eureka, and Config Server
-# - .env-driven secrets, shift JWT expiry (12h), and ADMIN role enforcement
-
 services:
   # ---------------------------------------------------------------------------
-  # 1. Core Infrastructure (MySQL 8.0 + KRaft Kafka + Eureka + Config Server)
+  # 1. Core Infrastructure (MySQL, KRaft Kafka, Eureka, Config Server)
   # ---------------------------------------------------------------------------
   mysql:
     image: mysql:8.0
@@ -17,7 +11,7 @@ services:
     ports:
       - "3306:3306"
     volumes:
-      # Keeps all products, stock, receipts, and write-offs permanently across restarts
+      # Keeps all products, stock, cash sales, and auth accounts permanently across restarts
       - mysql_data:/var/lib/mysql
     healthcheck:
       test: ["CMD-SHELL", 'mysqladmin ping -h localhost -p"$$MYSQL_ROOT_PASSWORD"']
@@ -26,6 +20,7 @@ services:
       retries: 10
       start_period: 20s
 
+  # Kafka running in KRaft mode (no Zookeeper container required)
   kafka:
     image: confluentinc/cp-kafka:7.6.0
     container_name: sabina-kafka
@@ -36,23 +31,23 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      # Fixed Cluster ID required by KRaft (22-char base64 UUID)
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
       KAFKA_HEAP_OPTS: "-Xms128m -Xmx384m"
     healthcheck:
-      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1"]
-      interval: 10s
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
       timeout: 10s
-      retries: 12
+      retries: 10
       start_period: 25s
 
   eureka-server:
@@ -62,15 +57,12 @@ services:
     image: sabina-eureka:latest
     container_name: sabina-eureka
     restart: unless-stopped
-    ports:
-      - "8761:8761"
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
-      SPRING_APPLICATION_NAME: eureka-server
-      EUREKA_CLIENT_REGISTER_WITH_EUREKA: "false"
-      EUREKA_CLIENT_FETCH_REGISTRY: "false"
+    ports:
+      - "8761:8761"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8761/ >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8761' 2>/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -86,20 +78,18 @@ services:
     depends_on:
       eureka-server:
         condition: service_healthy
-    ports:
-      - "8888:8888"
     volumes:
       - ./config-repo:/config-repo:ro
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
-      SPRING_APPLICATION_NAME: config-server
-      SPRING_PROFILES_ACTIVE: native
-      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: classpath:/config-repo,file:/config-repo
+      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:///config-repo
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
       EUREKA_INSTANCE_HOSTNAME: config-server
+    ports:
+      - "8888:8888"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8888/actuator/health >/dev/null 2>&1 || curl -fsS http://localhost:8888/APiGateway/default >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8888' 2>/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -116,6 +106,8 @@ services:
     container_name: sabina-auth
     restart: unless-stopped
     depends_on:
+      mysql:
+        condition: service_healthy
       eureka-server:
         condition: service_healthy
       config-server:
@@ -129,12 +121,17 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
       EUREKA_INSTANCE_HOSTNAME: auth-service
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/auth_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
       SABINA_JWT_SECRET: ${SABINA_JWT_SECRET:?Set SABINA_JWT_SECRET in .env}
       SABINA_JWT_EXPIRATION_HOURS: ${SABINA_JWT_EXPIRATION_HOURS:-12}
       SABINA_ADMIN_USERNAME: ${SABINA_ADMIN_USERNAME:?Set SABINA_ADMIN_USERNAME in .env}
       SABINA_ADMIN_PASSWORD: ${SABINA_ADMIN_PASSWORD:?Set SABINA_ADMIN_PASSWORD in .env}
       SABINA_EMPLOYEE_USERNAME: ${SABINA_EMPLOYEE_USERNAME:?Set SABINA_EMPLOYEE_USERNAME in .env}
       SABINA_EMPLOYEE_PASSWORD: ${SABINA_EMPLOYEE_PASSWORD:?Set SABINA_EMPLOYEE_PASSWORD in .env}
+      SABINA_RECOVERY_KEY: ${SABINA_RECOVERY_KEY:-}
 
   product-service:
     build:
@@ -146,16 +143,14 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
-      eureka-server:
-        condition: service_healthy
       config-server:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
       SPRING_CONFIG_LOCATION: optional:file:/empty/
-      SPRING_APPLICATION_NAME: Product
+      SPRING_APPLICATION_NAME: PRODUCT
       SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
       SPRING_CLOUD_CONFIG_OVERRIDE_SYSTEM_PROPERTIES: "false"
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
@@ -177,11 +172,9 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
-      eureka-server:
-        condition: service_healthy
       config-server:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
@@ -208,11 +201,9 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
-      eureka-server:
-        condition: service_healthy
       config-server:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     environment:
       JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m"
@@ -230,7 +221,7 @@ services:
       SPRING_JPA_HIBERNATE_DDL_AUTO: update
 
   # ---------------------------------------------------------------------------
-  # 3. API Gateway & React Counter UI
+  # 3. API Gateway & React Frontend UI
   # ---------------------------------------------------------------------------
   api-gateway:
     build:
@@ -272,5 +263,5 @@ services:
 
 volumes:
   mysql_data:
-    external: true
     name: sabina_mysql_data
+    external: true
