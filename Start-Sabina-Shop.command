@@ -30,8 +30,8 @@ done
 echo "Docker Desktop is ready."
 fi
 
-echo "1/8 Starting MySQL, Zookeeper, Kafka and Eureka..."
-docker compose up -d --no-build --pull never mysql zookeeper kafka eureka-server
+echo "1/8 Starting MySQL, Kafka and Eureka..."
+docker compose up -d --no-build --pull never mysql kafka eureka-server
 
 echo "Waiting for MySQL to be healthy..."
 until [ "$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}}' sabina-mysql 2>/dev/null)" = "healthy" ]; do

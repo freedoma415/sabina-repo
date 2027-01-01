@@ -1,0 +1,13 @@
+cd ~/Desktop/"Sabina APP" && \
+for dir in EurekaServer config-server AuthService Product InventoryService order-service ApiGateway; do
+  echo "=== Building $dir ==="
+  (cd "$dir" && ([ -x ./mvnw ] && ./mvnw clean package -DskipTests || mvn clean package -DskipTests)) || exit 1
+done && \
+docker volume create sabina_mysql_data && \
+docker pull --platform linux/arm64 mysql:8.0 && \
+docker pull --platform linux/arm64 confluentinc/cp-kafka:7.6.0 && \
+DOCKER_DEFAULT_PLATFORM=linux/arm64 docker compose build --no-cache && \
+docker compose up -d && \
+docker compose ps && \
+echo "Waiting 35s for Eureka & Gateway sync..." && sleep 35 && \
+(set -a && source .env && set +a && curl -s -o /dev/null -w "Login HTTP status: %{http_code}\n" -X POST http://localhost:8082/auth/login -d "username=${SABINA_ADMIN_USERNAME}&password=${SABINA_ADMIN_PASSWORD}")
